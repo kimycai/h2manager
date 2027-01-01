@@ -1629,6 +1629,113 @@ firewall_manager_menu() {
     done
 }
 
+
+system_diagnose() {
+    local ok=0 warn_count=0 fail_count=0 state='' port='' fw_active=0
+    echo
+    echo '========== Hysteria 2 综合诊断 =========='
+    echo '只读检查：不会修改配置、证书、防火墙、服务状态或 Oracle Cloud 云端规则。'
+
+    if [[ -r /etc/os-release ]]; then
+        . /etc/os-release
+        info "系统：$(grep '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '"')；架构：$(uname -m)"
+        if [[ "$ID" == ubuntu && ( "$VERSION_ID" == 22.04 || "$VERSION_ID" == 24.04 ) ]]; then
+            success '系统版本符合支持范围。'; ((ok+=1))
+        else warn '系统不在首要支持范围（Ubuntu 22.04/24.04）。'; ((warn_count+=1)); fi
+    else error '无法读取系统版本。'; ((fail_count+=1)); fi
+
+    for cmd in python3 openssl systemctl ss; do
+        if command -v "$cmd" >/dev/null 2>&1; then success "依赖可用：$cmd"; ((ok+=1))
+        else warn "缺少命令：$cmd"; ((warn_count+=1)); fi
+    done
+
+    if [[ -x "$HY2_BINARY" ]]; then
+        info "Hysteria：$("$HY2_BINARY" version 2>&1 | head -n 1 || true)"
+        success 'Hysteria 二进制存在。'; ((ok+=1))
+    else error "未找到 $HY2_BINARY"; ((fail_count+=1)); fi
+
+    if systemctl cat "$HY2_SERVICE" >/dev/null 2>&1; then
+        state="$(systemctl show "$HY2_SERVICE" --property=ActiveState --value 2>/dev/null || true)"
+        info "服务状态：$state；开机启动：$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
+        if [[ "$state" == active ]]; then success 'Hysteria 服务正在运行。'; ((ok+=1))
+        else error "Hysteria 服务未运行（$state）。"; ((fail_count+=1)); fi
+    else error "未找到服务单元：$HY2_SERVICE"; ((fail_count+=1)); fi
+
+    if [[ -s "$HY2_CONFIG_FILE" ]]; then
+        success '配置文件存在。'; ((ok+=1))
+        if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
+            echo '--- 复用现有配置验证器（不会安装依赖）---'
+            if config_validate_file "$HY2_CONFIG_FILE"; then ((ok+=1))
+            else error '配置验证失败。'; ((fail_count+=1)); fi
+            port="$(python3 - "$HY2_CONFIG_FILE" <<'PY'
+import re,sys,yaml
+try:
+ c=yaml.safe_load(open(sys.argv[1],encoding="utf-8")) or {}
+ v=c.get("listen",":443")
+ if isinstance(v,str) and v.startswith("realm://"): print("REALM")
+ else:
+  m=re.fullmatch(r"([0-9]+)(?:-([0-9]+))?",v.rsplit(":",1)[-1])
+  if not m: print("UNKNOWN")
+  elif int(m.group(1)) != int(m.group(2) or m.group(1)): print("RANGE")
+  elif 1 <= int(m.group(1)) <= 65535: print("PORT:"+m.group(1))
+  else: print("UNKNOWN")
+except Exception: print("UNKNOWN")
+PY
+)"
+        else warn '缺少 Python3/PyYAML，跳过配置验证；本诊断不会安装依赖。'; ((warn_count+=1)); fi
+    else error "配置文件缺失或为空：$HY2_CONFIG_FILE"; ((fail_count+=1)); fi
+
+    if [[ "$port" == PORT:* ]]; then
+        port="$(printf '%s' "$port" | sed 's/^PORT://')"
+        info "配置监听 UDP 端口：$port"
+        if command -v ss >/dev/null 2>&1 && ss -H -lunp 2>/dev/null | awk -v p="$port" '$5 ~ (":" p "$") {f=1} END {exit !f}'; then
+            success "本机发现 UDP $port 监听。"; ((ok+=1))
+        elif [[ "$state" == active ]]; then error "服务 active，但未发现 UDP $port 监听。"; ((fail_count+=1))
+        else warn "未发现 UDP $port 监听。"; ((warn_count+=1)); fi
+
+        if command -v ufw >/dev/null 2>&1; then
+            local ufw_status
+            ufw_status="$(ufw status 2>&1 || true)"
+            if grep -q '^Status: active' <<< "$ufw_status"; then
+                fw_active=1
+                if grep -Eq "^[[:space:]]*$port/udp[[:space:]]+ALLOW([[:space:]]|$)" <<< "$ufw_status"; then
+                    success "UFW 已放行 UDP $port。"; ((ok+=1))
+                else warn "UFW active，但未发现 UDP $port ALLOW 规则。"; ((warn_count+=1)); fi
+            else info 'UFW 未启用。'; fi
+        fi
+
+        if command -v firewall-cmd >/dev/null 2>&1 && [[ "$(firewall-cmd --state 2>/dev/null || true)" == running ]]; then
+            fw_active=1
+            local zone
+            zone="$(firewall-cmd --get-default-zone 2>/dev/null || true)"
+            if [[ -n "$zone" ]] && firewall-cmd --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
+                success "firewalld 区域 $zone 已放行 UDP $port。"; ((ok+=1))
+            else warn "firewalld 运行中，但未确认放行 UDP $port。"; ((warn_count+=1)); fi
+        fi
+        if (( ! fw_active )); then
+            warn '未确认 UFW/firewalld 的有效放行规则；nftables/iptables 暂不自动判定。'
+            ((warn_count+=1))
+        fi
+    elif [[ "$port" == RANGE ]]; then warn 'listen 为端口范围，跳过单端口监听和防火墙判断。'; ((warn_count+=1))
+    elif [[ "$port" == REALM ]]; then warn '当前为 Hysteria Realms 模式，跳过普通 UDP 监听判断。'; ((warn_count+=1))
+    elif [[ -n "$port" ]]; then warn '无法识别 listen 端口，跳过网络检查。'; ((warn_count+=1)); fi
+
+    echo
+    echo '--- Oracle Cloud 云端网络规则（必须人工核对）---'
+    if [[ "$port" == PORT:* || "$port" =~ ^[0-9]+$ ]]; then
+        info "请在实例子网 Security List 或绑定 VNIC 的 NSG 中确认入站 UDP $port 已放行。"
+    else info '请按 Hysteria 实际 listen 配置，在 Security List 或 NSG 中核对 UDP 入站规则。'; fi
+    info '同时检查来源 CIDR、子网路由表及 Internet Gateway。'
+    warn 'VPS 内部无法证明 Oracle Cloud Security Lists/NSG 的实际生效状态，云端规则未验证。'
+    ((warn_count+=1))
+
+    echo
+    printf '诊断汇总：通过 %d 项，警告 %d 项，失败 %d 项\n' "$ok" "$warn_count" "$fail_count"
+    if (( fail_count > 0 )); then error '发现失败项，请优先处理。'; return 1
+    elif (( warn_count > 0 )); then warn '存在需人工核对项目，尤其是 Oracle Cloud 云端规则。'; return 0
+    else success '所有自动检查项目均通过。'; return 0; fi
+}
+
 config_manager_menu() {
     while true; do
         echo
@@ -1692,6 +1799,7 @@ main() {
         printf '%s\n' "10. 查看最近日志"
         echo "11. 配置管理"
         echo "12. 防火墙管理"
+        echo "13. 综合诊断（只读检查）"
         printf '%s\n' "0. 退出"
         printf '%s' "请选择："
         local choice
@@ -1709,6 +1817,7 @@ main() {
             10) show_hysteria_logs; pause ;;
             11) config_manager_menu ;;
             12) firewall_manager_menu ;;
+            13) system_diagnose; pause ;;
             0) return 0 ;;
             *) warn "无效选项"; pause ;;
         esac

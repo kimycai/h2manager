@@ -1045,6 +1045,302 @@ PY
     fi
 }
 
+
+migration_export() {
+    require_command python3 || return 1
+    require_command openssl || return 1
+    ensure_yaml_dependency || return 1
+    [[ -d "$HY2_CONFIG_DIR" && ! -L "$HY2_CONFIG_DIR" ]] || {
+        error 'Hysteria 配置目录不存在或不是普通目录，无法创建迁移包。'
+        return 1
+    }
+    [[ -s "$HY2_CONFIG_FILE" && ! -L "$HY2_CONFIG_FILE" ]] || {
+        error '配置文件不存在、为空或为符号链接，无法创建迁移包。'
+        return 1
+    }
+
+    local default_path destination parent base tmp
+    default_path="/root/hysteria-migration-$(date +%Y%m%d-%H%M%S).tar.gz"
+    echo '迁移内容：整个 /etc/hysteria 配置目录及其中配置引用的自签证书、私钥。'
+    warn '首版只支持 /etc/hysteria 内的自签证书；不支持域名证书、ACME 或外部证书路径。'
+    warn '迁移包包含认证凭据和 TLS 私钥，请妥善保管，不要发送给他人。'
+    read -r -p "迁移包保存路径 [$default_path]： " destination || return 1
+    destination="${destination:-$default_path}"
+
+    [[ "$destination" == /* ]] || {
+        error '请输入绝对路径。'
+        return 1
+    }
+    parent="$(dirname -- "$destination")"
+    base="$(basename -- "$destination")"
+    [[ -d "$parent" && ! -L "$parent" ]] || {
+        error '目标目录不存在或不是普通目录，请先创建目录。'
+        return 1
+    }
+    [[ "$base" != "." && "$base" != ".." && -n "$base" ]] || {
+        error '迁移包文件名无效。'
+        return 1
+    }
+    [[ ! -e "$destination" && ! -L "$destination" ]] || {
+        error '目标文件已存在，为避免覆盖已取消导出。'
+        return 1
+    }
+
+    config_validate_file "$HY2_CONFIG_FILE" || {
+        error '当前配置未通过验证，已取消迁移包生成。'
+        return 1
+    }
+
+    umask 077
+    tmp="$(mktemp "$parent/.h2m-migration.XXXXXX")" || {
+        error '无法在目标目录创建临时文件。'
+        return 1
+    }
+    if ! python3 - "$HY2_CONFIG_DIR" "$tmp" "$H2M_VERSION" <<'PY'
+import datetime
+import hashlib
+import json
+import os
+import platform
+import re
+import stat
+import subprocess
+import sys
+import tarfile
+import yaml
+
+root, archive_path, manager_version = sys.argv[1:4]
+root = os.path.abspath(root)
+
+def fail(message):
+    raise ValueError(message)
+
+def run(args):
+    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, check=False)
+
+if not os.path.isdir(root) or os.path.islink(root):
+    fail("配置目录必须是非符号链接普通目录")
+config_path = os.path.join(root, "config.yaml")
+if not os.path.isfile(config_path) or os.path.islink(config_path):
+    fail("config.yaml 必须是普通文件")
+
+with open(config_path, encoding="utf-8") as stream:
+    config = yaml.safe_load(stream)
+if not isinstance(config, dict):
+    fail("config.yaml 顶层必须是 mapping")
+if "acme" in config:
+    fail("检测到 ACME 配置；首版迁移只支持自签 TLS 证书")
+tls = config.get("tls")
+if not isinstance(tls, dict):
+    fail("未找到 tls mapping；迁移包只支持自签 TLS 证书")
+cert_value, key_value = tls.get("cert"), tls.get("key")
+if not isinstance(cert_value, str) or not cert_value or not isinstance(key_value, str) or not key_value:
+    fail("tls.cert 和 tls.key 必须配置为非空绝对路径")
+
+def checked_internal_file(value, label):
+    if not os.path.isabs(value) or os.path.normpath(value) != value:
+        fail(label + "路径必须是规范绝对路径：" + value)
+    if os.path.commonpath((root, value)) != root or value == root:
+        fail(label + "必须位于 /etc/hysteria 内：" + value)
+    relative = os.path.relpath(value, root)
+    current = root
+    for component in relative.split(os.sep):
+        if component in ("", ".", ".."):
+            fail(label + "路径包含非法组件：" + value)
+        current = os.path.join(current, component)
+        mode = os.lstat(current).st_mode
+        if stat.S_ISLNK(mode):
+            fail(label + "路径经过符号链接：" + current)
+    mode = os.lstat(value).st_mode
+    if not stat.S_ISREG(mode):
+        fail(label + "必须是普通文件：" + value)
+    if os.stat(value).st_nlink != 1:
+        fail(label + "不支持硬链接文件：" + value)
+    return relative
+
+cert_rel = checked_internal_file(cert_value, "TLS 证书")
+key_rel = checked_internal_file(key_value, "TLS 私钥")
+cert_path, key_path = os.path.join(root, cert_rel), os.path.join(root, key_rel)
+
+cert_check = run(["openssl", "x509", "-in", cert_path, "-noout", "-checkend", "0"])
+if cert_check.returncode:
+    fail("证书无法解析或已经过期：" + cert_check.stderr.strip())
+identity = run(["openssl", "x509", "-in", cert_path, "-noout", "-issuer", "-subject"])
+if identity.returncode:
+    fail("无法读取证书 issuer/subject")
+issuer = next((x.split("=", 1)[1].strip() for x in identity.stdout.splitlines()
+               if x.strip().startswith("issuer=")), None)
+subject = next((x.split("=", 1)[1].strip() for x in identity.stdout.splitlines()
+                if x.strip().startswith("subject=")), None)
+if not issuer or not subject or issuer != subject:
+    fail("证书不是 issuer 与 subject 相同的自签证书")
+self_verify = run(["openssl", "verify", "-CAfile", cert_path, cert_path])
+if self_verify.returncode:
+    fail("OpenSSL 无法验证该证书为自签证书：" + self_verify.stderr.strip())
+cert_pub = run(["openssl", "x509", "-in", cert_path, "-pubkey", "-noout"])
+key_pub = run(["openssl", "pkey", "-in", key_path, "-pubout"])
+if cert_pub.returncode or key_pub.returncode or cert_pub.stdout.strip() != key_pub.stdout.strip():
+    fail("TLS 证书与私钥不匹配，或私钥无法读取")
+
+entries = []
+for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
+    dirs.sort()
+    files.sort()
+    for name in list(dirs):
+        path = os.path.join(current, name)
+        mode = os.lstat(path).st_mode
+        if not stat.S_ISDIR(mode):
+            fail("配置目录包含符号链接或特殊目录：" + path)
+    for name in files:
+        path = os.path.join(current, name)
+        mode = os.lstat(path).st_mode
+        if not stat.S_ISREG(mode):
+            fail("配置目录包含符号链接或特殊文件：" + path)
+        if os.stat(path).st_nlink != 1:
+            fail("配置目录包含硬链接文件：" + path)
+
+# The manifest covers every directory and regular file, so the archive can
+# be checked independently before any future importer extracts its contents.
+entries.append({"path": "hysteria", "type": "directory"})
+for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
+    dirs.sort()
+    files.sort()
+    rel_dir = os.path.relpath(current, root)
+    prefix = "hysteria" if rel_dir == "." else "hysteria/" + rel_dir.replace(os.sep, "/")
+    for name in dirs:
+        entries.append({"path": prefix + "/" + name, "type": "directory"})
+    for name in files:
+        path = os.path.join(current, name)
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        digest = hashlib.sha256()
+        size = 0
+        with open(path, "rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+                size += len(chunk)
+        entries.append({"path": "hysteria/" + rel, "type": "file",
+                        "size": size, "sha256": digest.hexdigest()})
+entries.sort(key=lambda item: item["path"])
+manifest = {
+    "format_version": 1,
+    "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    "manager_version": manager_version,
+    "source_system": platform.platform(),
+    "tls": {"mode": "self_signed", "certificate": cert_rel, "private_key": key_rel,
+            "subject": subject},
+    "entries": entries,
+}
+manifest_bytes = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+
+def add_directory(tf, arcname, source):
+    info = tarfile.TarInfo(arcname + "/")
+    info.type = tarfile.DIRTYPE
+    info.mode = 0o755
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    info.mtime = 0
+    tf.addfile(info)
+
+def add_file(tf, arcname, source):
+    st = os.stat(source, follow_symlinks=False)
+    info = tarfile.TarInfo(arcname)
+    info.type = tarfile.REGTYPE
+    info.mode = stat.S_IMODE(st.st_mode) & 0o755
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    info.mtime = 0
+    info.size = st.st_size
+    with open(source, "rb") as stream:
+        tf.addfile(info, stream)
+
+with tarfile.open(archive_path, "w:gz", format=tarfile.PAX_FORMAT) as tf:
+    manifest_info = tarfile.TarInfo("manifest.json")
+    manifest_info.mode = 0o600
+    manifest_info.uid = manifest_info.gid = 0
+    manifest_info.uname = manifest_info.gname = ""
+    manifest_info.mtime = 0
+    manifest_info.size = len(manifest_bytes)
+    import io
+    tf.addfile(manifest_info, io.BytesIO(manifest_bytes))
+    add_directory(tf, "hysteria", root)
+    for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        dirs.sort()
+        files.sort()
+        rel_dir = os.path.relpath(current, root)
+        prefix = "hysteria" if rel_dir == "." else "hysteria/" + rel_dir.replace(os.sep, "/")
+        for name in dirs:
+            add_directory(tf, prefix + "/" + name, os.path.join(current, name))
+        for name in files:
+            add_file(tf, prefix + "/" + name, os.path.join(current, name))
+
+# Re-open the finished archive and verify exact members and file digests.
+expected = {item["path"]: item for item in entries}
+seen = set()
+with tarfile.open(archive_path, "r:gz") as tf:
+    members = tf.getmembers()
+    for member in members:
+        name = member.name.rstrip("/") if member.isdir() else member.name
+        if (not name or name.startswith("/") or "\\" in name
+                or any(part in ("", ".", "..") for part in name.split("/"))):
+            fail("生成的归档包含非法成员路径：" + repr(member.name))
+        if name in seen:
+            fail("生成的归档包含重复成员：" + name)
+        seen.add(name)
+        if name == "manifest.json":
+            if not member.isfile():
+                fail("manifest.json 不是普通文件")
+            data = tf.extractfile(member).read()
+            if data != manifest_bytes:
+                fail("归档中的 manifest.json 校验失败")
+            continue
+        item = expected.get(name)
+        if item is None:
+            fail("归档出现 manifest 未声明的成员：" + name)
+        if item["type"] == "directory":
+            if not member.isdir():
+                fail("归档成员类型不匹配：" + name)
+        else:
+            if not member.isfile():
+                fail("归档成员类型不匹配：" + name)
+            stream = tf.extractfile(member)
+            digest = hashlib.sha256()
+            size = 0
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+                size += len(chunk)
+            if size != item["size"] or digest.hexdigest() != item["sha256"]:
+                fail("归档成员大小或 SHA-256 校验失败：" + name)
+if seen != set(expected) | {"manifest.json"}:
+    fail("归档成员清单与 manifest 不一致")
+print("[成功] 自签证书、私钥匹配及迁移包成员/哈希校验通过")
+print("[信息] 文件数量：" + str(sum(1 for x in entries if x["type"] == "file")))
+print("[信息] 自签证书：" + cert_rel)
+PY
+    then
+        rm -f -- "$tmp"
+        error '迁移包生成或安全校验失败，未保存迁移包。'
+        return 1
+    fi
+    chmod 600 "$tmp" || {
+        rm -f -- "$tmp"
+        error '无法设置迁移包权限。'
+        return 1
+    }
+    if ! mv -n -- "$tmp" "$destination"; then
+        rm -f -- "$tmp"
+        error '迁移包保存失败。'
+        return 1
+    fi
+    if [[ -e "$tmp" ]]; then
+        rm -f -- "$tmp"
+        error '目标文件可能已被其他进程创建，未覆盖该文件。'
+        return 1
+    fi
+    success "跨服务器迁移包已创建：$destination"
+    info '迁移包权限为 600；请通过安全方式传输，并在目标服务器导入前妥善保管。'
+}
+
 config_manager_menu() {
     while true; do
         echo
@@ -1060,6 +1356,7 @@ config_manager_menu() {
         echo '9. 从备份恢复配置'
         echo '10. 导出配置到指定路径'
         echo '11. 管理配置备份（统计/删除/清理）'
+        echo '12. 创建跨服务器迁移包（仅自签证书）'
         echo '提示：编辑会保留未修改的配置项，但 YAML 注释和排版会被规范化。'
         echo '0. 返回'
         local choice
@@ -1076,6 +1373,7 @@ config_manager_menu() {
             9) config_backup_restore; pause ;;
             10) config_export; pause ;;
             11) config_backup_cleanup; pause ;;
+            12) migration_export; pause ;;
             0) return 0 ;;
             *) warn '无效选项。' ;;
         esac

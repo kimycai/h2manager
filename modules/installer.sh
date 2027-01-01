@@ -24,19 +24,20 @@ install_or_upgrade_hysteria() {
 
     local installer
     installer="$(mktemp)"
-    trap 'rm -f "$installer"' RETURN
-
     info '正在下载官方安装脚本……'
     if ! curl -fsSL "$HY2_INSTALL_URL" -o "$installer"; then
+        rm -f "$installer"
         error '下载官方安装脚本失败。'
         return 1
     fi
 
     info '正在执行官方安装器……'
     if ! bash "$installer"; then
+        rm -f "$installer"
         error '官方安装器执行失败，请检查上方输出。'
         return 1
     fi
+    rm -f "$installer"
 
     if ! check_hysteria_installed; then
         error "安装器执行结束，但未找到可执行文件：$HY2_BINARY"
@@ -68,18 +69,19 @@ uninstall_hysteria() {
 
     local installer
     installer="$(mktemp)"
-    trap 'rm -f "$installer"' RETURN
-
     info '正在下载官方卸载脚本……'
     if ! curl -fsSL "$HY2_INSTALL_URL" -o "$installer"; then
+        rm -f "$installer"
         error '下载官方卸载脚本失败。'
         return 1
     fi
 
     if ! bash "$installer" --remove; then
+        rm -f "$installer"
         error '官方卸载器执行失败，请检查上方输出。'
         return 1
     fi
+    rm -f "$installer"
 
     if check_hysteria_installed; then
         error '卸载器执行结束，但 Hysteria 二进制仍然存在，请检查系统。'

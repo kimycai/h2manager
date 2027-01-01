@@ -1508,12 +1508,21 @@ firewall_detect() {
 }
 
 firewall_state_prepare() {
+    local dir_meta file_meta
+    [[ ! -L "$H2M_FIREWALL_STATE_DIR" ]] || { error '防火墙状态目录是符号链接。'; return 1; }
+    [[ ! -e "$H2M_FIREWALL_STATE_DIR" || -d "$H2M_FIREWALL_STATE_DIR" ]] || { error '防火墙状态目录不是目录。'; return 1; }
     install -d -o root -g root -m 700 "$H2M_FIREWALL_STATE_DIR" || return 1
+    [[ -d "$H2M_FIREWALL_STATE_DIR" && ! -L "$H2M_FIREWALL_STATE_DIR" ]] || return 1
+    dir_meta="$(stat -c '%u:%h' "$H2M_FIREWALL_STATE_DIR" 2>/dev/null)" || return 1
+    [[ "$dir_meta" == "0:1" ]] || { error '防火墙状态目录必须由 root 所有。'; return 1; }
+    chmod 700 "$H2M_FIREWALL_STATE_DIR" || return 1
     if [[ -L "$H2M_FIREWALL_STATE_FILE" ]] || { [[ -e "$H2M_FIREWALL_STATE_FILE" ]] && [[ ! -f "$H2M_FIREWALL_STATE_FILE" ]]; }; then
-        error '防火墙管理状态路径不是普通文件，或是符号链接，拒绝继续。'; return 1
+        error '防火墙状态路径不是普通文件或是符号链接。'; return 1
     fi
-    if [[ ! -e "$H2M_FIREWALL_STATE_FILE" ]]; then (umask 077; : > "$H2M_FIREWALL_STATE_FILE") || return 1; fi
-    chmod 600 "$H2M_FIREWALL_STATE_FILE"
+    [[ -e "$H2M_FIREWALL_STATE_FILE" ]] || (umask 077; : > "$H2M_FIREWALL_STATE_FILE") || return 1
+    file_meta="$(stat -c '%u:%h' "$H2M_FIREWALL_STATE_FILE" 2>/dev/null)" || return 1
+    [[ "$file_meta" == "0:1" ]] || { error '防火墙状态文件必须由 root 所有且硬链接数为 1。'; return 1; }
+    chmod 600 "$H2M_FIREWALL_STATE_FILE" || return 1
 }
 firewall_state_has() { grep -Fqx -- "$1" "$H2M_FIREWALL_STATE_FILE"; }
 firewall_state_add() {
@@ -1535,30 +1544,64 @@ firewall_show_managed() {
     if [[ -s "$H2M_FIREWALL_STATE_FILE" ]]; then cat -- "$H2M_FIREWALL_STATE_FILE"; else info '没有由管理器记录的防火墙规则。'; fi
 }
 
+firewall_ufw_managed_numbers() {
+    local port="$1"
+    ufw status numbered 2>/dev/null | awk -v target="$port/udp" '
+        /^\[[[:space:]]*[0-9]+\]/ {
+            prefix=$0
+            sub(/\].*$/, "]", prefix)
+            number=prefix
+            gsub(/[^0-9]/, "", number)
+            rest=$0
+            sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", rest)
+            if (index(rest, target " ALLOW IN ") == 1 && rest ~ /# h2manager-managed$/) print number
+        }
+    '
+}
+
 firewall_ufw_add() {
     local port="$1" entry="ufw|$1" status
+    local -a managed_numbers=()
     firewall_state_prepare || return 1
     status="$(ufw status 2>&1)" || { error '无法读取 UFW 状态。'; return 1; }
     if grep -Eq "^[[:space:]]*$port/udp[[:space:]]+ALLOW([[:space:]]|$)" <<< "$status"; then
         info "UFW 已存在 UDP $port 放行规则，不重复添加，也不认领该规则。"; return 0
     fi
     confirm "确认通过 UFW 放行 UDP $port 吗？" || return 0
-    if ufw allow "$port/udp" comment 'h2manager-managed'; then
-        firewall_state_add "$entry" && success "已添加 UFW UDP $port 规则。" ||
-            { error '规则已添加，但管理器所有权记录失败。'; return 1; }
-    else error 'UFW 添加规则失败。'; return 1; fi
-}
-firewall_ufw_remove() {
-    local port="$1" entry="ufw|$1" status
-    firewall_state_prepare || return 1
-    firewall_state_has "$entry" || { warn '管理器没有记录该 UFW 规则的所有权，为避免误删不执行删除。'; return 1; }
-    status="$(ufw status 2>&1)" || { error '无法读取 UFW 状态。'; return 1; }
-    if ! grep -Eq "^[[:space:]]*$port/udp[[:space:]]+ALLOW([[:space:]]|$)" <<< "$status"; then
-        warn 'UFW 当前未发现对应规则，清理过期所有权记录。'; firewall_state_remove "$entry"; return
+    ufw allow "$port/udp" comment 'h2manager-managed' || { error 'UFW 添加规则失败。'; return 1; }
+    mapfile -t managed_numbers < <(firewall_ufw_managed_numbers "$port")
+    if (( \${#managed_numbers[@]} != 1 )); then
+        error '规则已添加，但无法唯一定位管理器标记；未记录所有权，请检查 ufw status numbered。'; return 1
     fi
-    confirm "确认删除管理器记录的 UFW UDP $port 规则吗？" || return 0
-    ufw --force delete allow "$port/udp" || { error 'UFW 删除规则失败。'; return 1; }
-    firewall_state_remove "$entry" && success "已删除 UFW UDP $port 规则。"
+    if firewall_state_add "$entry"; then success "已添加并记录 UFW UDP $port 规则。"; return 0; fi
+    error '规则已添加，但所有权记录失败，尝试回滚。'
+    mapfile -t managed_numbers < <(firewall_ufw_managed_numbers "$port")
+    if (( \${#managed_numbers[@]} == 1 )) && ufw --force delete "\${managed_numbers[0]}"; then
+        warn '已回滚本次添加的 UFW 规则。'
+    else error '自动回滚失败，请检查编号规则并手动删除带 h2manager-managed 标记的规则。'; fi
+    return 1
+}
+
+firewall_ufw_remove() {
+    local port="$1" entry="ufw|$1" idx
+    local -a managed_numbers=()
+    firewall_state_prepare || return 1
+    firewall_state_has "$entry" || { warn '没有该 UFW 规则的所有权记录，拒绝删除。'; return 1; }
+    mapfile -t managed_numbers < <(firewall_ufw_managed_numbers "$port")
+    if (( \${#managed_numbers[@]} == 0 )); then
+        warn '未发现带管理器标记的规则，清理过期所有权记录。'
+        firewall_state_remove "$entry" || { error '清理过期记录失败。'; return 1; }
+        return 0
+    fi
+    confirm "确认删除管理器标记的 UFW UDP $port 规则吗？" || return 0
+    for (( idx=\${#managed_numbers[@]}-1; idx>=0; idx-- )); do
+        if ! ufw --force delete "\${managed_numbers[idx]}"; then
+            error 'UFW 删除失败，保留所有权记录，请检查规则编号。'; return 1
+        fi
+    done
+    [[ -z "$(firewall_ufw_managed_numbers "$port")" ]] || { error '仍存在管理器标记规则，保留所有权记录。'; return 1; }
+    firewall_state_remove "$entry" && success "已删除 UFW UDP $port 管理器规则。" ||
+        { error '规则已删除，但所有权记录清理失败。'; return 1; }
 }
 
 firewall_firewalld_add() {
@@ -1566,32 +1609,59 @@ firewall_firewalld_add() {
     firewall_state_prepare || return 1
     [[ "$(firewall-cmd --state 2>/dev/null)" == running ]] || { error 'firewalld 未运行。'; return 1; }
     zone="$(firewall-cmd --get-default-zone 2>/dev/null)" || return 1
-    [[ -n "$zone" ]] || { error '无法确定 firewalld 默认区域。'; return 1; }
+    [[ "$zone" =~ ^[A-Za-z0-9_.-]+$ && "$zone" != -* ]] || { error 'firewalld 区域名称无效。'; return 1; }
     entry="firewalld|$zone|$port"
-    if firewall-cmd --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
-        info "firewalld 区域 $zone 已存在 UDP $port 规则，不重复添加，也不认领。"; return 0
+    if firewall-cmd --permanent --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
+        info "区域 $zone 已有永久 UDP $port 规则，不重复添加，也不认领。"; return 0
     fi
-    confirm "确认在 firewalld 默认区域 $zone 永久放行 UDP $port 吗？" || return 0
-    firewall-cmd --permanent --zone="$zone" --add-port="$port/udp" || { error 'firewalld 永久规则添加失败。'; return 1; }
-    firewall-cmd --reload || { error '规则已写入永久配置，但 reload 失败；请检查 firewalld。'; return 1; }
-    firewall_state_add "$entry" && success "已在 firewalld 区域 $zone 永久放行 UDP $port。" ||
-        { error '规则已添加，但管理器所有权记录失败。'; return 1; }
+    confirm "确认在 firewalld 区域 $zone 永久放行 UDP $port 吗？" || return 0
+    firewall-cmd --permanent --zone="$zone" --add-port="$port/udp" || { error 'firewalld 添加失败。'; return 1; }
+    if ! firewall-cmd --reload; then
+        error 'firewalld reload 失败，尝试回滚永久规则。'
+        if firewall-cmd --permanent --zone="$zone" --remove-port="$port/udp" && firewall-cmd --reload; then
+            warn '已回滚本次 firewalld 规则。'
+        else error "回滚失败，请检查区域 $zone 的 UDP $port。"; fi
+        return 1
+    fi
+    if firewall_state_add "$entry"; then success "已在区域 $zone 放行并记录 UDP $port。"; return 0; fi
+    error '规则已生效但所有权记录失败，尝试回滚。'
+    if firewall-cmd --permanent --zone="$zone" --remove-port="$port/udp" && firewall-cmd --reload; then
+        warn '已回滚本次 firewalld 规则。'
+    else error "自动回滚失败，请检查区域 $zone 的 UDP $port。"; fi
+    return 1
 }
+
 firewall_firewalld_remove() {
-    local port="$1" zone entry
+    local port="$1" entry zone
+    local -a entries=()
     firewall_state_prepare || return 1
-    [[ "$(firewall-cmd --state 2>/dev/null)" == running ]] || { error 'firewalld 未运行。'; return 1; }
-    zone="$(firewall-cmd --get-default-zone 2>/dev/null)" || return 1
-    entry="firewalld|$zone|$port"
-    firewall_state_has "$entry" || { warn '管理器没有记录该 firewalld 规则的所有权，为避免误删不执行删除。'; return 1; }
-    if ! firewall-cmd --permanent --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
-        warn '永久配置中已不存在该规则，清理过期所有权记录。'; firewall_state_remove "$entry"; return
+    mapfile -t entries < <(awk -F'|' -v p="$port" '$1=="firewalld" && $3==p {print $0}' "$H2M_FIREWALL_STATE_FILE")
+    if (( \${#entries[@]} == 0 )); then
+        warn '没有该 UDP 端口的 firewalld 所有权记录，拒绝删除。'; return 1
     fi
-    confirm "确认从 firewalld 区域 $zone 删除管理器记录的 UDP $port 规则吗？" || return 0
-    firewall-cmd --permanent --zone="$zone" --remove-port="$port/udp" || { error 'firewalld 删除规则失败。'; return 1; }
-    firewall-cmd --reload || { error '规则已从永久配置删除，但 reload 失败；请检查 firewalld。'; return 1; }
-    firewall_state_remove "$entry" && success "已删除 firewalld UDP $port 规则。"
+    [[ "$(firewall-cmd --state 2>/dev/null)" == running ]] || { error 'firewalld 未运行，无法安全删除规则。'; return 1; }
+    for entry in "\${entries[@]}"; do
+        zone="$(printf '%s\n' "$entry" | awk -F'|' '{print $2}')"
+        [[ "$zone" =~ ^[A-Za-z0-9_.-]+$ && "$zone" != -* ]] || { error "状态记录中的 zone 无效：$zone"; return 1; }
+        if ! firewall-cmd --permanent --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
+            warn "原始区域 $zone 已不存在 UDP $port 永久规则，清理过期记录。"
+            firewall_state_remove "$entry" || { error '清理过期记录失败。'; return 1; }
+            continue
+        fi
+        confirm "确认从原始区域 $zone 删除管理器记录的 UDP $port 规则吗？" || continue
+        firewall-cmd --permanent --zone="$zone" --remove-port="$port/udp" || { error "无法从区域 $zone 删除规则。"; return 1; }
+        if ! firewall-cmd --reload; then
+            error 'firewalld reload 失败，尝试恢复刚删除的规则。'
+            if firewall-cmd --permanent --zone="$zone" --add-port="$port/udp" && firewall-cmd --reload; then
+                warn "已恢复区域 $zone 的 UDP $port 规则。"
+            else error "恢复失败，请立即检查区域 $zone 的 UDP $port。"; fi
+            return 1
+        fi
+        if firewall_state_remove "$entry"; then success "已从原始区域 $zone 删除 UDP $port 管理器规则。"
+        else error '规则已删除，但所有权记录清理失败；再次执行可清理过期记录。'; return 1; fi
+    done
 }
+
 firewall_apply() {
     local action="$1" port
     require_root

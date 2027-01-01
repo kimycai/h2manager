@@ -31,7 +31,7 @@
 - 配置备份、恢复、导出和旧备份清理
 - 配置验证及安全编辑
 - 客户端 `hysteria2://` 链接生成：从 YAML 读取 password、单个 UDP 端口和自签证书，生成带 `insecure=1` 与 `pinSHA256` 的链接；支持 IPv4、IPv6、域名及 URI 特殊字符编码
-- 防火墙管理基础功能：检测 UFW/firewalld/nftables/iptables；仅自动管理正在运行的 UFW 或 firewalld 的 Hysteria 单个 UDP 监听端口，并记录管理器创建的规则；nftables/iptables 暂只读检测；UFW 删除按专属注释精确定位，firewalld 按创建时原始 zone 删除，并增加失败回滚及状态文件权限检查
+- 防火墙管理基础功能：检测 UFW/firewalld/nftables/iptables；仅自动管理正在运行的 UFW 或 firewalld 的 Hysteria 单个 UDP 监听端口，并记录管理器创建的规则；nftables/iptables 暂只读检测；UFW 删除按专属注释精确定位，firewalld 按创建时原始 zone 删除，并增加失败回滚及状态文件权限检查；已增加 Ubuntu 22.04/24.04 GitHub Actions 隔离模拟测试，覆盖规则归属、双栈删除、原始 zone、失败回滚、状态文件符号链接及菜单分发
 - 综合诊断基础功能：新增只读诊断入口，联动检查系统依赖、Hysteria 二进制和 systemd 服务、配置与 TLS 校验、本机 UDP 监听及 UFW/firewalld 规则；Oracle Cloud Security List/NSG 状态明确提示需在控制台人工核对，不虚报云端放行
 
 ## 后续阶段

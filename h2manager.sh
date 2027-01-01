@@ -1554,7 +1554,8 @@ firewall_ufw_managed_numbers() {
             gsub(/[^0-9]/, "", number)
             rest=$0
             sub(/^\[[[:space:]]*[0-9]+\][[:space:]]*/, "", rest)
-            if (index(rest, target " ALLOW IN ") == 1 && rest ~ /# h2manager-managed$/) print number
+            if ((index(rest, target " ALLOW IN ") == 1 || index(rest, target " (v6) ALLOW IN ") == 1) &&
+                rest ~ /# h2manager-managed$/) print number
         }
     '
 }
@@ -1564,21 +1565,26 @@ firewall_ufw_add() {
     local -a managed_numbers=()
     firewall_state_prepare || return 1
     status="$(ufw status 2>&1)" || { error '无法读取 UFW 状态。'; return 1; }
-    if grep -Eq "^[[:space:]]*$port/udp[[:space:]]+ALLOW([[:space:]]|$)" <<< "$status"; then
+    if grep -Eq "^[[:space:]]*$port/udp([[:space:]]+\\(v6\\))?[[:space:]]+ALLOW([[:space:]]|$)" <<< "$status"; then
         info "UFW 已存在 UDP $port 放行规则，不重复添加，也不认领该规则。"; return 0
     fi
     confirm "确认通过 UFW 放行 UDP $port 吗？" || return 0
     ufw allow "$port/udp" comment 'h2manager-managed' || { error 'UFW 添加规则失败。'; return 1; }
     mapfile -t managed_numbers < <(firewall_ufw_managed_numbers "$port")
-    if (( ${#managed_numbers[@]} != 1 )); then
-        error '规则已添加，但无法唯一定位管理器标记；未记录所有权，请检查 ufw status numbered。'; return 1
+    if (( ${#managed_numbers[@]} < 1 )); then
+        error '规则已添加，但无法定位带管理器标记的规则；未记录所有权，请检查 ufw status numbered。'; return 1
     fi
     if firewall_state_add "$entry"; then success "已添加并记录 UFW UDP $port 规则。"; return 0; fi
     error '规则已添加，但所有权记录失败，尝试回滚。'
     mapfile -t managed_numbers < <(firewall_ufw_managed_numbers "$port")
-    if (( ${#managed_numbers[@]} == 1 )) && ufw --force delete "${managed_numbers[0]}"; then
-        warn '已回滚本次添加的 UFW 规则。'
-    else error '自动回滚失败，请检查编号规则并手动删除带 h2manager-managed 标记的规则。'; fi
+    local idx
+    for (( idx=${#managed_numbers[@]}-1; idx>=0; idx-- )); do
+        if ! ufw --force delete "${managed_numbers[idx]}"; then
+            error '自动回滚未能删除全部 UFW 规则，请检查编号规则并手动清理。'
+            return 1
+        fi
+    done
+    warn '已回滚本次添加的 UFW 规则。'
     return 1
 }
 

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Hysteria 2 Manager - rebuilt modular entry point
+set -Eeuo pipefail
+
+APP_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+LIB_DIR="$APP_DIR/lib"
+MODULE_DIR="$APP_DIR/modules"
+
+# shellcheck source=lib/common.sh
+source "$LIB_DIR/common.sh"
+# shellcheck source=modules/installer.sh
+source "$MODULE_DIR/installer.sh"
+# shellcheck source=modules/service.sh
+source "$MODULE_DIR/service.sh"
+
+main() {
+    require_root
+    require_command systemctl
+    while true; do
+        clear 2>/dev/null || true
+        printf '%s\n' '========================================'
+        printf '%s\n' '          Hysteria 2 管理器'
+        printf '%s\n' '========================================'
+        printf '%s\n' '1. 安装 / 升级 Hysteria 2（官方安装器）'
+        printf '%s\n' '2. 卸载 Hysteria 2（保留配置）'
+        printf '%s\n' '3. 启动服务'
+        printf '%s\n' '4. 停止服务'
+        printf '%s\n' '5. 重启服务'
+        printf '%s\n' '6. 查看服务状态'
+        printf '%s\n' '7. 查看最近日志'
+        printf '%s\n' '0. 退出'
+        printf '%s' '请选择：'
+        local choice
+        read -r choice || exit 0
+        case "$choice" in
+            1) install_or_upgrade_hysteria; pause ;;
+            2) uninstall_hysteria; pause ;;
+            3) start_hysteria_service; pause ;;
+            4) stop_hysteria_service; pause ;;
+            5) restart_hysteria_service; pause ;;
+            6) show_hysteria_status; pause ;;
+            7) show_hysteria_logs; pause ;;
+            0) exit 0 ;;
+            *) warn '无效选项'; pause ;;
+        esac
+    done
+}
+
+main "$@"

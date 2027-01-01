@@ -439,7 +439,6 @@ config_manager_menu() {
             1) config_validate; pause ;;
             2) config_show_summary; pause ;;
             3) config_create_wizard; pause ;;
-            11) config_manager_menu ;;
             0) return 0 ;;
             *) warn '无效选项。' ;;
         esac
@@ -482,6 +481,7 @@ main() {
             8) restart_hysteria_service; pause ;;
             9) show_hysteria_status; pause ;;
             10) show_hysteria_logs; pause ;;
+            11) config_manager_menu ;;
             0) return 0 ;;
             *) warn "无效选项"; pause ;;
         esac

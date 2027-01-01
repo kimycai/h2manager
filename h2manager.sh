@@ -597,6 +597,158 @@ PY
     if [[ -n "$san" ]]; then info "证书 IP SAN：$san"; else warn '未设置 IP SAN；客户端需使用 insecure 或证书指纹 pinSHA256 信任证书。'; fi
 }
 
+tls_show_info() {
+    require_command openssl || return 1
+    if [[ ! -f "$H2M_TLS_CERT" || -L "$H2M_TLS_CERT" ]]; then
+        error "未找到默认自签证书，或证书路径不是普通文件：$H2M_TLS_CERT"
+        return 1
+    fi
+    if [[ ! -f "$H2M_TLS_KEY" || -L "$H2M_TLS_KEY" ]]; then
+        error "未找到默认私钥，或私钥路径不是普通文件：$H2M_TLS_KEY"
+        return 1
+    fi
+
+    echo '========== 自签 TLS 证书信息 =========='
+    openssl x509 -in "$H2M_TLS_CERT" -noout -subject -issuer -serial -dates || return 1
+    echo
+    openssl x509 -in "$H2M_TLS_CERT" -noout -ext subjectAltName 2>/dev/null || true
+    echo
+    info "证书文件：$H2M_TLS_CERT"
+    info "私钥文件：$H2M_TLS_KEY"
+    info "证书 SHA-256 指纹（可用于客户端 tls.pinSHA256）："
+    openssl x509 -in "$H2M_TLS_CERT" -noout -fingerprint -sha256 || return 1
+    local cert_pub key_pub
+    cert_pub="$(openssl x509 -in "$H2M_TLS_CERT" -pubkey -noout)" || return 1
+    key_pub="$(openssl pkey -in "$H2M_TLS_KEY" -pubout 2>/dev/null)" || {
+        error '无法读取私钥，可能格式错误或私钥带有口令。'
+        return 1
+    }
+    if [[ "$cert_pub" != "$key_pub" ]]; then
+        error '证书与私钥不匹配。'
+        return 1
+    fi
+    success '证书与私钥匹配。'
+}
+
+tls_regenerate_self_signed() {
+    require_root
+    require_command openssl || return 1
+    require_command python3 || return 1
+    [[ -s "$HY2_CONFIG_FILE" ]] || { error '当前没有有效配置，无法安全更换证书。'; return 1; }
+    [[ -d "$HY2_CONFIG_DIR" && ! -L "$HY2_CONFIG_DIR" ]] || {
+        error 'Hysteria 配置目录不存在或是符号链接。'
+        return 1
+    }
+
+    if [[ -L "$H2M_TLS_CERT" || -L "$H2M_TLS_KEY" ]]; then
+        error '证书或私钥是符号链接，拒绝自动替换。'
+        return 1
+    fi
+    if [[ -e "$H2M_TLS_CERT" && ! -f "$H2M_TLS_CERT" ]] || [[ -e "$H2M_TLS_KEY" && ! -f "$H2M_TLS_KEY" ]]; then
+        error '证书或私钥路径不是普通文件，拒绝自动替换。'
+        return 1
+    fi
+
+    if ! python3 - "$HY2_CONFIG_FILE" "$H2M_TLS_CERT" "$H2M_TLS_KEY" <<'PY'
+import sys,yaml
+try:
+    with open(sys.argv[1],encoding="utf-8") as f: cfg=yaml.safe_load(f)
+    tls=cfg.get("tls") if isinstance(cfg,dict) else None
+    if not isinstance(tls,dict) or tls.get("cert") != sys.argv[2] or tls.get("key") != sys.argv[3]:
+        raise ValueError("当前配置引用的证书/私钥不是管理器默认路径，不能自动更换。")
+except Exception as e:
+    print("[错误] "+str(e),file=sys.stderr);sys.exit(1)
+PY
+    then
+        return 1
+    fi
+
+    local san cert_tmp key_tmp old_cert old_key
+    read -r -p '服务器公网 IPv4/IPv6 地址（写入新证书 IP SAN，可留空）：' san || return 1
+    if [[ -n "$san" ]]; then
+        python3 - "$san" <<'PY' || return 1
+import ipaddress,sys
+try: ipaddress.ip_address(sys.argv[1])
+except ValueError:
+    print("[错误] 请输入有效 IP 地址；当前不支持域名证书。",file=sys.stderr);sys.exit(1)
+PY
+    fi
+    warn '重新生成会改变证书指纹，客户端使用 pinSHA256 时必须同步更新。'
+    confirm '确认备份当前配置并重新生成自签证书吗？' || return 0
+
+    cert_tmp="$(mktemp "$HY2_CONFIG_DIR/.server.crt.new.XXXXXX")" || return 1
+    key_tmp="$(mktemp "$HY2_CONFIG_DIR/.server.key.new.XXXXXX")" || { rm -f -- "$cert_tmp"; return 1; }
+    old_cert="$(mktemp "$HY2_CONFIG_DIR/.server.crt.old.XXXXXX")" || { rm -f -- "$cert_tmp" "$key_tmp"; return 1; }
+    old_key="$(mktemp "$HY2_CONFIG_DIR/.server.key.old.XXXXXX")" || { rm -f -- "$cert_tmp" "$key_tmp" "$old_cert"; return 1; }
+    rm -f -- "$old_cert" "$old_key"
+
+    local -a args=(req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 -subj "/CN=Hysteria 2 Server")
+    [[ -z "$san" ]] || args+=(-addext "subjectAltName=IP:$san")
+    if ! openssl "${args[@]}" -keyout "$key_tmp" -out "$cert_tmp"; then
+        rm -f -- "$cert_tmp" "$key_tmp" "$old_cert" "$old_key"
+        error '新证书生成失败，现有证书未改变。'
+        return 1
+    fi
+    chmod 644 "$cert_tmp" || { rm -f -- "$cert_tmp" "$key_tmp" "$old_cert" "$old_key"; return 1; }
+    chmod 600 "$key_tmp" || { rm -f -- "$cert_tmp" "$key_tmp" "$old_cert" "$old_key"; return 1; }
+    chown root:root "$cert_tmp" "$key_tmp" || { rm -f -- "$cert_tmp" "$key_tmp" "$old_cert" "$old_key"; return 1; }
+    if ! openssl verify -CAfile "$cert_tmp" "$cert_tmp" >/dev/null 2>&1 ||
+       [[ "$(openssl x509 -in "$cert_tmp" -pubkey -noout)" != "$(openssl pkey -in "$key_tmp" -pubout 2>/dev/null)" ]]; then
+        rm -f -- "$cert_tmp" "$key_tmp" "$old_cert" "$old_key"
+        error '新证书校验失败，现有证书未改变。'
+        return 1
+    fi
+    if getent group hysteria >/dev/null 2>&1; then
+        chown root:hysteria "$key_tmp" && chmod 640 "$key_tmp" || {
+            rm -f -- "$cert_tmp" "$key_tmp" "$old_cert" "$old_key"; return 1;
+        }
+    fi
+
+    if ! backup_hysteria_config; then
+        rm -f -- "$cert_tmp" "$key_tmp" "$old_cert" "$old_key"
+        return 1
+    fi
+    local had_cert=0 had_key=0
+    if [[ -e "$H2M_TLS_CERT" ]]; then mv -- "$H2M_TLS_CERT" "$old_cert" || {
+        rm -f -- "$cert_tmp" "$key_tmp" "$old_cert" "$old_key"; return 1;
+    }; had_cert=1; fi
+    if [[ -e "$H2M_TLS_KEY" ]]; then mv -- "$H2M_TLS_KEY" "$old_key" || {
+        [[ "$had_cert" -eq 0 ]] || mv -- "$old_cert" "$H2M_TLS_CERT"
+        rm -f -- "$cert_tmp" "$key_tmp" "$old_cert" "$old_key"; return 1;
+    }; had_key=1; fi
+
+    if ! mv -- "$cert_tmp" "$H2M_TLS_CERT" || ! mv -- "$key_tmp" "$H2M_TLS_KEY"; then
+        rm -f -- "$H2M_TLS_CERT" "$H2M_TLS_KEY"
+        [[ "$had_cert" -eq 0 ]] || mv -- "$old_cert" "$H2M_TLS_CERT"
+        [[ "$had_key" -eq 0 ]] || mv -- "$old_key" "$H2M_TLS_KEY"
+        rm -f -- "$cert_tmp" "$key_tmp" "$old_cert" "$old_key"
+        error '新证书安装失败，已尝试恢复旧证书。'
+        return 1
+    fi
+    rm -f -- "$old_cert" "$old_key"
+    success '自签证书已重新生成。'
+    info '证书文件路径保持不变，服务通常会在后续 TLS 握手时读取新证书；请按需重启服务。'
+    tls_show_info
+}
+
+tls_manager_menu() {
+    while true; do
+        echo
+        echo '========== TLS 自签证书管理 =========='
+        echo '1. 查看证书信息和 SHA-256 指纹'
+        echo '2. 重新生成自签证书'
+        echo '0. 返回'
+        local choice
+        read -r -p '请选择：' choice || return 0
+        case "$choice" in
+            1) tls_show_info; pause ;;
+            2) tls_regenerate_self_signed; pause ;;
+            0) return 0 ;;
+            *) warn '无效选项。' ;;
+        esac
+    done
+}
+
 config_create_wizard() {
     ensure_yaml_dependency || return 1
     require_command openssl || return 1
@@ -1157,6 +1309,7 @@ config_manager_menu() {
         echo '9. 从备份恢复配置'
         echo '10. 导出配置到指定路径'
         echo '11. 管理配置备份（统计/删除/清理）'
+        echo '12. 自签 TLS 证书管理'
         echo '提示：编辑会保留未修改的配置项，但 YAML 注释和排版会被规范化。'
         echo '0. 返回'
         local choice
@@ -1173,6 +1326,7 @@ config_manager_menu() {
             9) config_backup_restore; pause ;;
             10) config_export; pause ;;
             11) config_backup_cleanup; pause ;;
+            12) tls_manager_menu ;;
             0) return 0 ;;
             *) warn '无效选项。' ;;
         esac

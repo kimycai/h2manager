@@ -65,6 +65,8 @@ readonly HY2_INSTALL_URL="https://get.hy2.sh/"
 readonly HY2_BINARY="/usr/local/bin/hysteria"
 readonly HY2_CONFIG_DIR="/etc/hysteria"
 readonly HY2_CONFIG_FILE="/etc/hysteria/config.yaml"
+readonly H2M_TLS_CERT="/etc/hysteria/server.crt"
+readonly H2M_TLS_KEY="/etc/hysteria/server.key"
 readonly HY2_SERVICE="hysteria-server.service"
 readonly H2M_BACKUP_DIR="/var/backups/h2manager"
 
@@ -366,56 +368,59 @@ else:
     else:
         fail("auth.type 必须为 password、userpass、http 或 command。")
 
-# TLS mode and certificate/key checks.
-tls, acme = cfg.get("tls"), cfg.get("acme")
-if ("tls" in cfg) == ("acme" in cfg):
-    fail("tls 与 acme 必须且只能配置其中一项。")
-if "tls" in cfg:
-    if not isinstance(tls, dict):
-        fail("tls 必须是 mapping。")
-    else:
-        cert, key = tls.get("cert"), tls.get("key")
-        for label, value in (("证书", cert), ("私钥", key)):
-            if not isinstance(value, str) or not value:
-                fail("TLS " + label + "路径未配置。")
-            elif not os.path.isabs(value):
-                fail("TLS " + label + "路径必须是绝对路径：" + value)
-            elif not os.path.isfile(value) or not os.access(value, os.R_OK):
-                fail("TLS " + label + "文件不存在或当前用户不可读：" + value)
-        if isinstance(cert, str) and os.path.isfile(cert) and isinstance(key, str) and os.path.isfile(key):
-            if shutil.which("openssl"):
-                x = run(["openssl", "x509", "-in", cert, "-noout", "-checkend", "0"])
-                if x.returncode:
-                    fail("TLS 证书已过期或无法解析：" + x.stderr.strip())
-                else:
-                    soon = run(["openssl", "x509", "-in", cert, "-noout", "-checkend", "2592000"])
-                    if soon.returncode:
-                        warn("TLS 证书将在 30 天内到期。")
-                    subject = run(["openssl", "x509", "-in", cert, "-noout", "-subject", "-dates"])
-                    if subject.returncode == 0:
-                        print("[证书] " + subject.stdout.strip().replace("\n", " | "))
-                    san = run(["openssl", "x509", "-in", cert, "-noout", "-ext", "subjectAltName"])
-                    if san.returncode == 0 and san.stdout.strip():
-                        print("[证书 SAN] " + san.stdout.strip().replace("\n", " "))
-                    else:
-                        warn("证书没有可读取的 subjectAltName 扩展；请确认客户端 SNI 与证书配置兼容。")
-                cert_pub = run(["openssl", "x509", "-in", cert, "-pubkey", "-noout"])
-                key_pub = run(["openssl", "pkey", "-in", key, "-pubout"])
-                if cert_pub.returncode or key_pub.returncode:
-                    fail("无法读取证书或私钥公钥；请检查文件格式及私钥口令。")
-                elif cert_pub.stdout.strip() != key_pub.stdout.strip():
-                    fail("证书与私钥不匹配。")
-                else:
-                    print("[证书] 证书与私钥公钥匹配。")
+# TLS: this manager only supports explicitly configured self-signed certificates.
+tls = cfg.get("tls")
+if "acme" in cfg:
+    fail("当前管理器只支持自签 TLS 证书，不支持 ACME/Let's Encrypt。")
+if not isinstance(tls, dict):
+    fail("必须配置 tls mapping；当前版本只支持自签 TLS 证书。")
+else:
+    cert, key = tls.get("cert"), tls.get("key")
+    for label, value in (("证书", cert), ("私钥", key)):
+        if not isinstance(value, str) or not value:
+            fail("TLS " + label + "路径未配置。")
+        elif not os.path.isabs(value):
+            fail("TLS " + label + "路径必须是绝对路径：" + value)
+        elif not os.path.isfile(value) or not os.access(value, os.R_OK):
+            fail("TLS " + label + "文件不存在或当前用户不可读：" + value)
+    if isinstance(cert, str) and os.path.isfile(cert) and isinstance(key, str) and os.path.isfile(key):
+        if shutil.which("openssl"):
+            x = run(["openssl", "x509", "-in", cert, "-noout", "-checkend", "0"])
+            if x.returncode:
+                fail("TLS 证书已过期或无法解析：" + x.stderr.strip())
             else:
-                warn("系统未安装 openssl，跳过证书有效期和公私钥匹配检查。")
-elif "acme" in cfg:
-    if not isinstance(acme, dict):
-        fail("acme 必须是 mapping。")
-    else:
-        domains = acme.get("domains")
-        if not isinstance(domains, list) or not domains or not all(isinstance(d, str) and d.strip() for d in domains):
-            fail("acme.domains 必须是非空域名列表。")
+                soon = run(["openssl", "x509", "-in", cert, "-noout", "-checkend", "2592000"])
+                if soon.returncode:
+                    warn("TLS 证书将在 30 天内到期。")
+                subject = run(["openssl", "x509", "-in", cert, "-noout", "-subject", "-dates"])
+                if subject.returncode == 0:
+                    print("[证书] " + subject.stdout.strip().replace("\n", " | "))
+                san = run(["openssl", "x509", "-in", cert, "-noout", "-ext", "subjectAltName"])
+                if san.returncode == 0 and san.stdout.strip():
+                    print("[证书 SAN] " + san.stdout.strip().replace("\n", " "))
+                else:
+                    warn("证书没有 subjectAltName；客户端需使用 insecure 或 pinSHA256。")
+            identity = run(["openssl", "x509", "-in", cert, "-noout", "-issuer", "-subject"])
+            identity_lines = [line.split("=", 1)[1].strip() for line in identity.stdout.splitlines()
+                              if "=" in line]
+            if identity.returncode or len(identity_lines) < 2 or identity_lines[0] != identity_lines[1]:
+                fail("TLS 证书不是可确认的自签证书。")
+            else:
+                verified = run(["openssl", "verify", "-CAfile", cert, cert])
+                if verified.returncode:
+                    fail("TLS 自签证书验证失败：" + verified.stderr.strip())
+                else:
+                    print("[证书] 自签证书验证通过。")
+            cert_pub = run(["openssl", "x509", "-in", cert, "-pubkey", "-noout"])
+            key_pub = run(["openssl", "pkey", "-in", key, "-pubout"])
+            if cert_pub.returncode or key_pub.returncode:
+                fail("无法读取证书或私钥公钥；请检查文件格式及私钥口令。")
+            elif cert_pub.stdout.strip() != key_pub.stdout.strip():
+                fail("证书与私钥不匹配。")
+            else:
+                print("[证书] 证书与私钥公钥匹配。")
+        else:
+            warn("系统未安装 openssl，跳过证书、自签属性及公私钥匹配检查。")
 
 # Listen address. Hysteria supports a single port, a port range and realm://.
 listen = cfg.get("listen", ":443")
@@ -511,9 +516,91 @@ elif m:
  print("域名: "+", ".join(m.get("domains",[])))
 PY
 }
+tls_generate_self_signed() {
+    require_command openssl || return 1
+    local san="$1" cert_tmp key_tmp
+    local -a openssl_args=(
+        req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650
+        -subj "/CN=Hysteria 2 Server"
+    )
+
+    if [[ -e "$H2M_TLS_CERT" || -L "$H2M_TLS_CERT" || -e "$H2M_TLS_KEY" || -L "$H2M_TLS_KEY" ]]; then
+        error "默认自签证书文件已存在，拒绝覆盖：$H2M_TLS_CERT 或 $H2M_TLS_KEY"
+        error '如需更换证书，请先备份并手动处理现有文件。'
+        return 1
+    fi
+
+    if [[ -n "$san" ]]; then
+        if ! python3 - "$san" <<'PY'
+import ipaddress,sys
+try:
+    ipaddress.ip_address(sys.argv[1])
+except ValueError:
+    print("[错误] SAN 只接受服务器公网 IP 地址；域名证书申请不在当前支持范围内。", file=sys.stderr)
+    sys.exit(1)
+PY
+        then
+            return 1
+        fi
+        openssl_args+=(-addext "subjectAltName=IP:$san")
+    fi
+
+    cert_tmp="$(mktemp "$HY2_CONFIG_DIR/.server.crt.XXXXXX")" || return 1
+    key_tmp="$(mktemp "$HY2_CONFIG_DIR/.server.key.XXXXXX")" || {
+        rm -f -- "$cert_tmp"
+        return 1
+    }
+
+    if ! openssl "${openssl_args[@]}" -keyout "$key_tmp" -out "$cert_tmp"; then
+        rm -f -- "$cert_tmp" "$key_tmp"
+        error '自签证书生成失败。'
+        return 1
+    fi
+    chmod 644 "$cert_tmp" || { rm -f -- "$cert_tmp" "$key_tmp"; return 1; }
+    chmod 600 "$key_tmp" || { rm -f -- "$cert_tmp" "$key_tmp"; return 1; }
+    chown root:root "$cert_tmp" "$key_tmp" || { rm -f -- "$cert_tmp" "$key_tmp"; return 1; }
+
+    if ! openssl verify -CAfile "$cert_tmp" "$cert_tmp" >/dev/null 2>&1; then
+        rm -f -- "$cert_tmp" "$key_tmp"
+        error '生成的证书未通过自签验证。'
+        return 1
+    fi
+    local cert_pub key_pub
+    cert_pub="$(openssl x509 -in "$cert_tmp" -pubkey -noout)" || { rm -f -- "$cert_tmp" "$key_tmp"; return 1; }
+    key_pub="$(openssl pkey -in "$key_tmp" -pubout)" || { rm -f -- "$cert_tmp" "$key_tmp"; return 1; }
+    [[ "$cert_pub" == "$key_pub" ]] || {
+        rm -f -- "$cert_tmp" "$key_tmp"
+        error '生成的证书与私钥不匹配。'
+        return 1
+    }
+
+    if getent group hysteria >/dev/null 2>&1; then
+        chown root:hysteria "$key_tmp" || { rm -f -- "$cert_tmp" "$key_tmp"; return 1; }
+        chmod 640 "$key_tmp" || { rm -f -- "$cert_tmp" "$key_tmp"; return 1; }
+    fi
+
+    if ! mv -- "$cert_tmp" "$H2M_TLS_CERT"; then
+        rm -f -- "$cert_tmp" "$key_tmp"
+        error '保存自签证书失败。'
+        return 1
+    fi
+    if ! mv -- "$key_tmp" "$H2M_TLS_KEY"; then
+        rm -f -- "$H2M_TLS_CERT" "$key_tmp"
+        error '保存自签私钥失败，已清理未完成的证书文件。'
+        return 1
+    fi
+
+    success '已生成 10 年有效期的 RSA 2048 位自签证书。'
+    info "证书：$H2M_TLS_CERT"
+    info "私钥：$H2M_TLS_KEY"
+    info "SHA-256 指纹：$(openssl x509 -in "$H2M_TLS_CERT" -noout -fingerprint -sha256 | cut -d= -f2)"
+    if [[ -n "$san" ]]; then info "证书 IP SAN：$san"; else warn '未设置 IP SAN；客户端需使用 insecure 或证书指纹 pinSHA256 信任证书。'; fi
+}
+
 config_create_wizard() {
     ensure_yaml_dependency || return 1
-    local listen mode domain email cert key password tmp had_config=0
+    require_command openssl || return 1
+    local listen san password tmp had_config=0 generated_tls=0
     if [[ -s "$HY2_CONFIG_FILE" ]]; then
         warn '检测到现有配置（可能是官方示例配置或已有自定义配置）。'
         config_show_summary || true
@@ -522,54 +609,64 @@ config_create_wizard() {
     fi
     read -r -p '监听地址 [默认 :443]：' listen || return 1
     [[ -n "$listen" ]] || listen=":443"
-    read -r -p 'TLS 模式（1 自有证书 / 2 ACME）[1]：' mode || return 1
-    [[ -n "$mode" ]] || mode="1"
-    case "$mode" in
-      1)
-        read -r -p '证书绝对路径：' cert || return 1
-        read -r -p '私钥绝对路径：' key || return 1
-        [[ "$cert" == /* && "$key" == /* ]] || { error '必须使用绝对路径。'; return 1; }
-        ;;
-      2)
-        read -r -p '服务端域名：' domain || return 1
-        read -r -p 'ACME 邮箱（可留空）：' email || return 1
-        [[ -n "$domain" ]] || { error '域名不能为空。'; return 1; }
-        ;;
-      *) error '无效的 TLS 模式。'; return 1 ;;
-    esac
+    read -r -p '服务器公网 IPv4/IPv6 地址（用于证书 IP SAN，可留空）：' san || return 1
     read -r -s -p '客户端认证密码：' password || return 1
     echo
     [[ -n "$password" ]] || { error '密码不能为空。'; return 1; }
     if [[ ! -d "$HY2_CONFIG_DIR" ]]; then install -d -m 755 "$HY2_CONFIG_DIR" || return 1; fi
-    tmp="$(mktemp "$HY2_CONFIG_DIR/.config.yaml.XXXXXX")" || return 1
-    if ! printf '%s\0' "$listen" "$mode" "$domain" "$email" "$cert" "$key" "$password" | python3 -c '
+
+    if ! tls_generate_self_signed "$san"; then
+        return 1
+    fi
+    generated_tls=1
+
+    tmp="$(mktemp "$HY2_CONFIG_DIR/.config.yaml.XXXXXX")" || {
+        rm -f -- "$H2M_TLS_CERT" "$H2M_TLS_KEY"
+        return 1
+    }
+    if ! python3 - "$listen" "$H2M_TLS_CERT" "$H2M_TLS_KEY" "$password" > "$tmp" <<'PY'
 import json,sys
-v=sys.stdin.buffer.read().decode().split(chr(0))
-listen,mode,domain,email,cert,key,password=v[:7]
-q=lambda x: json.dumps(x,ensure_ascii=False)
-o=["listen: "+q(listen)]
-if mode=="1":
- o += ["tls:","  cert: "+q(cert),"  key: "+q(key)]
-else:
- o += ["acme:","  domains:","    - "+q(domain)]
- if email.strip(): o += ["  email: "+q(email)]
-o += ["auth:","  type: password","  password: "+q(password)]
-sys.stdout.write(chr(10).join(o)+chr(10))
-' > "$tmp"; then
-        rm -f "$tmp"; error '生成配置失败。'; return 1
+listen,cert,key,password=sys.argv[1:5]
+q=lambda value: json.dumps(value,ensure_ascii=False)
+lines=[
+    "listen: "+q(listen),
+    "tls:",
+    "  cert: "+q(cert),
+    "  key: "+q(key),
+    "auth:",
+    "  type: password",
+    "  password: "+q(password),
+]
+sys.stdout.write("\n".join(lines)+"\n")
+PY
+    then
+        rm -f -- "$tmp" "$H2M_TLS_CERT" "$H2M_TLS_KEY"
+        error '生成配置失败。'
+        return 1
     fi
     chmod 640 "$tmp"
     if ! config_validate_file "$tmp"; then
-        rm -f "$tmp"; error '新配置验证失败，未写入正式配置。'; return 1
+        rm -f -- "$tmp" "$H2M_TLS_CERT" "$H2M_TLS_KEY"
+        error '新配置验证失败，未写入正式配置；本次生成的证书已清理。'
+        return 1
     fi
     if [[ "$had_config" -eq 1 ]]; then
-        backup_hysteria_config || { rm -f "$tmp"; return 1; }
+        backup_hysteria_config || {
+            rm -f -- "$tmp" "$H2M_TLS_CERT" "$H2M_TLS_KEY"
+            return 1
+        }
     fi
     if getent group hysteria >/dev/null 2>&1; then chown root:hysteria "$tmp"; else chown root:root "$tmp"; fi
-    mv -f "$tmp" "$HY2_CONFIG_FILE" || { rm -f "$tmp"; error '原子替换失败。'; return 1; }
+    if ! mv -f -- "$tmp" "$HY2_CONFIG_FILE"; then
+        rm -f -- "$tmp" "$H2M_TLS_CERT" "$H2M_TLS_KEY"
+        error '原子替换失败；本次生成的证书已清理。'
+        return 1
+    fi
     chmod 640 "$HY2_CONFIG_FILE"
     success "配置已保存：$HY2_CONFIG_FILE"
+    info 'TLS 仅使用本向导生成的自签证书；客户端需配置 insecure 或 pinSHA256。'
 }
+
 config_edit_existing() {
     local field="$1" value tmp
     ensure_yaml_dependency || return 1
@@ -1046,301 +1143,6 @@ PY
 }
 
 
-migration_export() {
-    require_command python3 || return 1
-    require_command openssl || return 1
-    ensure_yaml_dependency || return 1
-    [[ -d "$HY2_CONFIG_DIR" && ! -L "$HY2_CONFIG_DIR" ]] || {
-        error 'Hysteria 配置目录不存在或不是普通目录，无法创建迁移包。'
-        return 1
-    }
-    [[ -s "$HY2_CONFIG_FILE" && ! -L "$HY2_CONFIG_FILE" ]] || {
-        error '配置文件不存在、为空或为符号链接，无法创建迁移包。'
-        return 1
-    }
-
-    local default_path destination parent base tmp
-    default_path="/root/hysteria-migration-$(date +%Y%m%d-%H%M%S).tar.gz"
-    echo '迁移内容：整个 /etc/hysteria 配置目录及其中配置引用的自签证书、私钥。'
-    warn '首版只支持 /etc/hysteria 内的自签证书；不支持域名证书、ACME 或外部证书路径。'
-    warn '迁移包包含认证凭据和 TLS 私钥，请妥善保管，不要发送给他人。'
-    read -r -p "迁移包保存路径 [$default_path]： " destination || return 1
-    destination="${destination:-$default_path}"
-
-    [[ "$destination" == /* ]] || {
-        error '请输入绝对路径。'
-        return 1
-    }
-    parent="$(dirname -- "$destination")"
-    base="$(basename -- "$destination")"
-    [[ -d "$parent" && ! -L "$parent" ]] || {
-        error '目标目录不存在或不是普通目录，请先创建目录。'
-        return 1
-    }
-    [[ "$base" != "." && "$base" != ".." && -n "$base" ]] || {
-        error '迁移包文件名无效。'
-        return 1
-    }
-    [[ ! -e "$destination" && ! -L "$destination" ]] || {
-        error '目标文件已存在，为避免覆盖已取消导出。'
-        return 1
-    }
-
-    config_validate_file "$HY2_CONFIG_FILE" || {
-        error '当前配置未通过验证，已取消迁移包生成。'
-        return 1
-    }
-
-    umask 077
-    tmp="$(mktemp "$parent/.h2m-migration.XXXXXX")" || {
-        error '无法在目标目录创建临时文件。'
-        return 1
-    }
-    if ! python3 - "$HY2_CONFIG_DIR" "$tmp" "$H2M_VERSION" <<'PY'
-import datetime
-import hashlib
-import json
-import os
-import platform
-import re
-import stat
-import subprocess
-import sys
-import tarfile
-import yaml
-
-root, archive_path, manager_version = sys.argv[1:4]
-root = os.path.abspath(root)
-
-def fail(message):
-    raise ValueError(message)
-
-def run(args):
-    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, check=False)
-
-if not os.path.isdir(root) or os.path.islink(root):
-    fail("配置目录必须是非符号链接普通目录")
-config_path = os.path.join(root, "config.yaml")
-if not os.path.isfile(config_path) or os.path.islink(config_path):
-    fail("config.yaml 必须是普通文件")
-
-with open(config_path, encoding="utf-8") as stream:
-    config = yaml.safe_load(stream)
-if not isinstance(config, dict):
-    fail("config.yaml 顶层必须是 mapping")
-if "acme" in config:
-    fail("检测到 ACME 配置；首版迁移只支持自签 TLS 证书")
-tls = config.get("tls")
-if not isinstance(tls, dict):
-    fail("未找到 tls mapping；迁移包只支持自签 TLS 证书")
-cert_value, key_value = tls.get("cert"), tls.get("key")
-if not isinstance(cert_value, str) or not cert_value or not isinstance(key_value, str) or not key_value:
-    fail("tls.cert 和 tls.key 必须配置为非空绝对路径")
-
-def checked_internal_file(value, label):
-    if not os.path.isabs(value) or os.path.normpath(value) != value:
-        fail(label + "路径必须是规范绝对路径：" + value)
-    if os.path.commonpath((root, value)) != root or value == root:
-        fail(label + "必须位于 /etc/hysteria 内：" + value)
-    relative = os.path.relpath(value, root)
-    current = root
-    for component in relative.split(os.sep):
-        if component in ("", ".", ".."):
-            fail(label + "路径包含非法组件：" + value)
-        current = os.path.join(current, component)
-        mode = os.lstat(current).st_mode
-        if stat.S_ISLNK(mode):
-            fail(label + "路径经过符号链接：" + current)
-    mode = os.lstat(value).st_mode
-    if not stat.S_ISREG(mode):
-        fail(label + "必须是普通文件：" + value)
-    if os.stat(value).st_nlink != 1:
-        fail(label + "不支持硬链接文件：" + value)
-    return relative
-
-cert_rel = checked_internal_file(cert_value, "TLS 证书")
-key_rel = checked_internal_file(key_value, "TLS 私钥")
-cert_path, key_path = os.path.join(root, cert_rel), os.path.join(root, key_rel)
-
-cert_check = run(["openssl", "x509", "-in", cert_path, "-noout", "-checkend", "0"])
-if cert_check.returncode:
-    fail("证书无法解析或已经过期：" + cert_check.stderr.strip())
-identity = run(["openssl", "x509", "-in", cert_path, "-noout", "-issuer", "-subject"])
-if identity.returncode:
-    fail("无法读取证书 issuer/subject")
-issuer = next((x.split("=", 1)[1].strip() for x in identity.stdout.splitlines()
-               if x.strip().startswith("issuer=")), None)
-subject = next((x.split("=", 1)[1].strip() for x in identity.stdout.splitlines()
-                if x.strip().startswith("subject=")), None)
-if not issuer or not subject or issuer != subject:
-    fail("证书不是 issuer 与 subject 相同的自签证书")
-self_verify = run(["openssl", "verify", "-CAfile", cert_path, cert_path])
-if self_verify.returncode:
-    fail("OpenSSL 无法验证该证书为自签证书：" + self_verify.stderr.strip())
-cert_pub = run(["openssl", "x509", "-in", cert_path, "-pubkey", "-noout"])
-key_pub = run(["openssl", "pkey", "-in", key_path, "-pubout"])
-if cert_pub.returncode or key_pub.returncode or cert_pub.stdout.strip() != key_pub.stdout.strip():
-    fail("TLS 证书与私钥不匹配，或私钥无法读取")
-
-entries = []
-for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
-    dirs.sort()
-    files.sort()
-    for name in list(dirs):
-        path = os.path.join(current, name)
-        mode = os.lstat(path).st_mode
-        if not stat.S_ISDIR(mode):
-            fail("配置目录包含符号链接或特殊目录：" + path)
-    for name in files:
-        path = os.path.join(current, name)
-        mode = os.lstat(path).st_mode
-        if not stat.S_ISREG(mode):
-            fail("配置目录包含符号链接或特殊文件：" + path)
-        if os.stat(path).st_nlink != 1:
-            fail("配置目录包含硬链接文件：" + path)
-
-# The manifest covers every directory and regular file, so the archive can
-# be checked independently before any future importer extracts its contents.
-entries.append({"path": "hysteria", "type": "directory"})
-for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
-    dirs.sort()
-    files.sort()
-    rel_dir = os.path.relpath(current, root)
-    prefix = "hysteria" if rel_dir == "." else "hysteria/" + rel_dir.replace(os.sep, "/")
-    for name in dirs:
-        entries.append({"path": prefix + "/" + name, "type": "directory"})
-    for name in files:
-        path = os.path.join(current, name)
-        rel = os.path.relpath(path, root).replace(os.sep, "/")
-        digest = hashlib.sha256()
-        size = 0
-        with open(path, "rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-                size += len(chunk)
-        entries.append({"path": "hysteria/" + rel, "type": "file",
-                        "size": size, "sha256": digest.hexdigest()})
-entries.sort(key=lambda item: item["path"])
-manifest = {
-    "format_version": 1,
-    "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    "manager_version": manager_version,
-    "source_system": platform.platform(),
-    "tls": {"mode": "self_signed", "certificate": cert_rel, "private_key": key_rel,
-            "subject": subject},
-    "entries": entries,
-}
-manifest_bytes = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
-
-def add_directory(tf, arcname, source):
-    info = tarfile.TarInfo(arcname + "/")
-    info.type = tarfile.DIRTYPE
-    info.mode = 0o755
-    info.uid = info.gid = 0
-    info.uname = info.gname = ""
-    info.mtime = 0
-    tf.addfile(info)
-
-def add_file(tf, arcname, source):
-    st = os.stat(source, follow_symlinks=False)
-    info = tarfile.TarInfo(arcname)
-    info.type = tarfile.REGTYPE
-    info.mode = stat.S_IMODE(st.st_mode) & 0o755
-    info.uid = info.gid = 0
-    info.uname = info.gname = ""
-    info.mtime = 0
-    info.size = st.st_size
-    with open(source, "rb") as stream:
-        tf.addfile(info, stream)
-
-with tarfile.open(archive_path, "w:gz", format=tarfile.PAX_FORMAT) as tf:
-    manifest_info = tarfile.TarInfo("manifest.json")
-    manifest_info.mode = 0o600
-    manifest_info.uid = manifest_info.gid = 0
-    manifest_info.uname = manifest_info.gname = ""
-    manifest_info.mtime = 0
-    manifest_info.size = len(manifest_bytes)
-    import io
-    tf.addfile(manifest_info, io.BytesIO(manifest_bytes))
-    add_directory(tf, "hysteria", root)
-    for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
-        dirs.sort()
-        files.sort()
-        rel_dir = os.path.relpath(current, root)
-        prefix = "hysteria" if rel_dir == "." else "hysteria/" + rel_dir.replace(os.sep, "/")
-        for name in dirs:
-            add_directory(tf, prefix + "/" + name, os.path.join(current, name))
-        for name in files:
-            add_file(tf, prefix + "/" + name, os.path.join(current, name))
-
-# Re-open the finished archive and verify exact members and file digests.
-expected = {item["path"]: item for item in entries}
-seen = set()
-with tarfile.open(archive_path, "r:gz") as tf:
-    members = tf.getmembers()
-    for member in members:
-        name = member.name.rstrip("/") if member.isdir() else member.name
-        if (not name or name.startswith("/") or "\\" in name
-                or any(part in ("", ".", "..") for part in name.split("/"))):
-            fail("生成的归档包含非法成员路径：" + repr(member.name))
-        if name in seen:
-            fail("生成的归档包含重复成员：" + name)
-        seen.add(name)
-        if name == "manifest.json":
-            if not member.isfile():
-                fail("manifest.json 不是普通文件")
-            data = tf.extractfile(member).read()
-            if data != manifest_bytes:
-                fail("归档中的 manifest.json 校验失败")
-            continue
-        item = expected.get(name)
-        if item is None:
-            fail("归档出现 manifest 未声明的成员：" + name)
-        if item["type"] == "directory":
-            if not member.isdir():
-                fail("归档成员类型不匹配：" + name)
-        else:
-            if not member.isfile():
-                fail("归档成员类型不匹配：" + name)
-            stream = tf.extractfile(member)
-            digest = hashlib.sha256()
-            size = 0
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-                size += len(chunk)
-            if size != item["size"] or digest.hexdigest() != item["sha256"]:
-                fail("归档成员大小或 SHA-256 校验失败：" + name)
-if seen != set(expected) | {"manifest.json"}:
-    fail("归档成员清单与 manifest 不一致")
-print("[成功] 自签证书、私钥匹配及迁移包成员/哈希校验通过")
-print("[信息] 文件数量：" + str(sum(1 for x in entries if x["type"] == "file")))
-print("[信息] 自签证书：" + cert_rel)
-PY
-    then
-        rm -f -- "$tmp"
-        error '迁移包生成或安全校验失败，未保存迁移包。'
-        return 1
-    fi
-    chmod 600 "$tmp" || {
-        rm -f -- "$tmp"
-        error '无法设置迁移包权限。'
-        return 1
-    }
-    if ! mv -n -- "$tmp" "$destination"; then
-        rm -f -- "$tmp"
-        error '迁移包保存失败。'
-        return 1
-    fi
-    if [[ -e "$tmp" ]]; then
-        rm -f -- "$tmp"
-        error '目标文件可能已被其他进程创建，未覆盖该文件。'
-        return 1
-    fi
-    success "跨服务器迁移包已创建：$destination"
-    info '迁移包权限为 600；请通过安全方式传输，并在目标服务器导入前妥善保管。'
-}
-
 config_manager_menu() {
     while true; do
         echo
@@ -1356,7 +1158,6 @@ config_manager_menu() {
         echo '9. 从备份恢复配置'
         echo '10. 导出配置到指定路径'
         echo '11. 管理配置备份（统计/删除/清理）'
-        echo '12. 创建跨服务器迁移包（仅自签证书）'
         echo '提示：编辑会保留未修改的配置项，但 YAML 注释和排版会被规范化。'
         echo '0. 返回'
         local choice
@@ -1373,7 +1174,6 @@ config_manager_menu() {
             9) config_backup_restore; pause ;;
             10) config_export; pause ;;
             11) config_backup_cleanup; pause ;;
-            12) migration_export; pause ;;
             0) return 0 ;;
             *) warn '无效选项。' ;;
         esac

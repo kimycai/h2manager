@@ -372,12 +372,13 @@ PY
 }
 config_create_wizard() {
     ensure_yaml_dependency || return 1
+    local listen mode domain email cert key password tmp had_config=0
     if [[ -s "$HY2_CONFIG_FILE" ]]; then
-        warn '已有配置，为保护高级选项，本阶段不允许向导覆盖。'
-        config_show_summary
-        return 1
+        warn '检测到现有配置（可能是官方示例配置或已有自定义配置）。'
+        config_show_summary || true
+        confirm '继续创建新配置？现有 /etc/hysteria 目录将在替换前完整备份' || return 0
+        had_config=1
     fi
-    local listen mode domain email cert key password tmp
     read -r -p '监听地址 [默认 :443]：' listen || return 1
     [[ -n "$listen" ]] || listen=":443"
     read -r -p 'TLS 模式（1 自有证书 / 2 ACME）[1]：' mode || return 1
@@ -398,7 +399,7 @@ config_create_wizard() {
     read -r -s -p '客户端认证密码：' password || return 1
     echo
     [[ -n "$password" ]] || { error '密码不能为空。'; return 1; }
-    install -d -m 750 "$HY2_CONFIG_DIR"
+    if [[ ! -d "$HY2_CONFIG_DIR" ]]; then install -d -m 755 "$HY2_CONFIG_DIR" || return 1; fi
     tmp="$(mktemp "$HY2_CONFIG_DIR/.config.yaml.XXXXXX")" || return 1
     if ! printf '%s\0' "$listen" "$mode" "$domain" "$email" "$cert" "$key" "$password" | python3 -c '
 import json,sys
@@ -419,6 +420,9 @@ sys.stdout.write(chr(10).join(o)+chr(10))
     chmod 640 "$tmp"
     if ! config_validate_file "$tmp"; then
         rm -f "$tmp"; error '新配置验证失败，未写入正式配置。'; return 1
+    fi
+    if [[ "$had_config" -eq 1 ]]; then
+        backup_hysteria_config || { rm -f "$tmp"; return 1; }
     fi
     if getent group hysteria >/dev/null 2>&1; then chown root:hysteria "$tmp"; else chown root:root "$tmp"; fi
     mv -f "$tmp" "$HY2_CONFIG_FILE" || { rm -f "$tmp"; error '原子替换失败。'; return 1; }

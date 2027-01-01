@@ -1570,13 +1570,13 @@ firewall_ufw_add() {
     confirm "确认通过 UFW 放行 UDP $port 吗？" || return 0
     ufw allow "$port/udp" comment 'h2manager-managed' || { error 'UFW 添加规则失败。'; return 1; }
     mapfile -t managed_numbers < <(firewall_ufw_managed_numbers "$port")
-    if (( \${#managed_numbers[@]} != 1 )); then
+    if (( ${#managed_numbers[@]} != 1 )); then
         error '规则已添加，但无法唯一定位管理器标记；未记录所有权，请检查 ufw status numbered。'; return 1
     fi
     if firewall_state_add "$entry"; then success "已添加并记录 UFW UDP $port 规则。"; return 0; fi
     error '规则已添加，但所有权记录失败，尝试回滚。'
     mapfile -t managed_numbers < <(firewall_ufw_managed_numbers "$port")
-    if (( \${#managed_numbers[@]} == 1 )) && ufw --force delete "\${managed_numbers[0]}"; then
+    if (( ${#managed_numbers[@]} == 1 )) && ufw --force delete "${managed_numbers[0]}"; then
         warn '已回滚本次添加的 UFW 规则。'
     else error '自动回滚失败，请检查编号规则并手动删除带 h2manager-managed 标记的规则。'; fi
     return 1
@@ -1588,14 +1588,14 @@ firewall_ufw_remove() {
     firewall_state_prepare || return 1
     firewall_state_has "$entry" || { warn '没有该 UFW 规则的所有权记录，拒绝删除。'; return 1; }
     mapfile -t managed_numbers < <(firewall_ufw_managed_numbers "$port")
-    if (( \${#managed_numbers[@]} == 0 )); then
+    if (( ${#managed_numbers[@]} == 0 )); then
         warn '未发现带管理器标记的规则，清理过期所有权记录。'
         firewall_state_remove "$entry" || { error '清理过期记录失败。'; return 1; }
         return 0
     fi
     confirm "确认删除管理器标记的 UFW UDP $port 规则吗？" || return 0
-    for (( idx=\${#managed_numbers[@]}-1; idx>=0; idx-- )); do
-        if ! ufw --force delete "\${managed_numbers[idx]}"; then
+    for (( idx=${#managed_numbers[@]}-1; idx>=0; idx-- )); do
+        if ! ufw --force delete "${managed_numbers[idx]}"; then
             error 'UFW 删除失败，保留所有权记录，请检查规则编号。'; return 1
         fi
     done
@@ -1636,11 +1636,11 @@ firewall_firewalld_remove() {
     local -a entries=()
     firewall_state_prepare || return 1
     mapfile -t entries < <(awk -F'|' -v p="$port" '$1=="firewalld" && $3==p {print $0}' "$H2M_FIREWALL_STATE_FILE")
-    if (( \${#entries[@]} == 0 )); then
+    if (( ${#entries[@]} == 0 )); then
         warn '没有该 UDP 端口的 firewalld 所有权记录，拒绝删除。'; return 1
     fi
     [[ "$(firewall-cmd --state 2>/dev/null)" == running ]] || { error 'firewalld 未运行，无法安全删除规则。'; return 1; }
-    for entry in "\${entries[@]}"; do
+    for entry in "${entries[@]}"; do
         zone="$(printf '%s\n' "$entry" | awk -F'|' '{print $2}')"
         [[ "$zone" =~ ^[A-Za-z0-9_.-]+$ && "$zone" != -* ]] || { error "状态记录中的 zone 无效：$zone"; return 1; }
         if ! firewall-cmd --permanent --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then

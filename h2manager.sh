@@ -720,7 +720,7 @@ config_export() {
     warn '导出文件可能包含认证密码和 TLS 私钥，请妥善保管，不要发送给他人。'
     warn '配置引用的 /etc/hysteria 目录以外文件（例如外部证书路径）不会被打包。'
     read -r -p "导出文件路径 [$default_path]： " destination || return 1
-    destination="\${destination:-$default_path}"
+    destination="${destination:-$default_path}"
 
     [[ "$destination" == /* ]] || {
         error '请输入绝对路径。'
@@ -804,6 +804,107 @@ config_backup_list() {
     for i in "${!archives[@]}"; do
         archive="$H2M_BACKUP_DIR/${archives[$i]}"
         printf '%-4s %-42s %-12s %s\n' "$((i + 1))" "${archives[$i]}" "$(du -h "$archive" | cut -f1)" "$(date -r "$archive" '+%Y-%m-%d %H:%M:%S')"
+    done
+}
+
+
+config_backup_cleanup() {
+    local action choice count keep i record path total_bytes=0 size
+    local -a entries=() paths=()
+    if [[ -L "$H2M_BACKUP_DIR" ]]; then
+        error '备份目录是符号链接，拒绝执行清理。'
+        return 1
+    fi
+    if [[ ! -d "$H2M_BACKUP_DIR" ]]; then
+        info '尚无配置备份目录。'
+        return 0
+    fi
+
+    mapfile -d '' -t entries < <(
+        find "$H2M_BACKUP_DIR" -maxdepth 1 -type f -name 'hysteria-config-*.tar.gz' -printf '%T@ %p\0' |
+            sort -z -nr
+    )
+    for record in "${entries[@]}"; do
+        paths+=("${record#* }")
+    done
+    count="${#paths[@]}"
+
+    while true; do
+        echo
+        echo '========== 配置备份清理 =========='
+        echo "配置备份数量：$count"
+        for path in "${paths[@]}"; do
+            size="$(stat -c '%s' -- "$path" 2>/dev/null || echo 0)"
+            total_bytes=$((total_bytes + size))
+        done
+        printf '占用空间：%s（%s 字节）\n' "$(numfmt --to=iec-i --suffix=B "$total_bytes" 2>/dev/null || printf '%s 字节' "$total_bytes")" "$total_bytes"
+        echo '1. 删除指定备份'
+        echo '2. 按保留份数清理旧备份'
+        echo '0. 返回'
+        read -r -p '请选择：' action || return 0
+        case "$action" in
+            1)
+                (( count > 0 )) || { info '没有可删除的配置备份。'; continue; }
+                echo '可删除的备份（按修改时间从新到旧）：'
+                for i in "${!paths[@]}"; do
+                    printf '%2d) %s\n' "$((i + 1))" "${paths[$i]##*/}"
+                done
+                read -r -p '输入要删除的备份序号（0 取消）：' choice || return 1
+                [[ "$choice" =~ ^[0-9]+$ ]] || { error '请输入有效序号。'; continue; }
+                (( choice == 0 )) && continue
+                (( choice >= 1 && choice <= count )) || { error '备份序号超出范围。'; continue; }
+                path="${paths[$((choice - 1))]}"
+                printf '即将删除：%s\n' "$path"
+                confirm '确认永久删除该备份吗？' || { info '已取消。'; continue; }
+                if [[ "$path" == "$H2M_BACKUP_DIR/"* && -f "$path" && ! -L "$path" && "${path##*/}" == hysteria-config-*.tar.gz ]]; then
+                    if rm -f -- "$path"; then success '备份已删除。'; else error '删除失败。'; fi
+                else
+                    error '备份文件状态或路径已变化，拒绝删除。'
+                fi
+                ;;
+            2)
+                (( count > 1 )) || { info '当前备份不超过 1 份，无需清理。'; continue; }
+                read -r -p '输入清理后保留的份数（至少 1）：' keep || return 1
+                [[ "$keep" =~ ^[0-9]+$ ]] && (( keep >= 1 )) || { error '请输入大于或等于 1 的整数。'; continue; }
+                if (( keep >= count )); then
+                    info "当前共 $count 份，不超过保留数量 $keep，无需清理。"
+                    continue
+                fi
+                echo
+                echo "将保留最近 $keep 份："
+                for ((i=0; i<keep; i++)); do
+                    printf '  保留：%s\n' "${paths[$i]##*/}"
+                done
+                echo "将删除其余 $((count - keep)) 份："
+                for ((i=keep; i<count; i++)); do
+                    printf '  删除：%s\n' "${paths[$i]##*/}"
+                done
+                confirm '确认按以上清单清理旧备份吗？' || { info '已取消清理。'; continue; }
+                local deleted=0 failed=0
+                for ((i=keep; i<count; i++)); do
+                    path="${paths[$i]}"
+                    if [[ "$path" == "$H2M_BACKUP_DIR/"* && -f "$path" && ! -L "$path" && "${path##*/}" == hysteria-config-*.tar.gz ]]; then
+                        if rm -f -- "$path"; then ((deleted+=1)); else ((failed+=1)); fi
+                    else
+                        ((failed+=1))
+                        warn "文件状态或路径已变化，跳过：$path"
+                    fi
+                done
+                success "清理完成：删除 $deleted 份，失败/跳过 $failed 份。"
+                ;;
+            0) return 0 ;;
+            *) warn '无效选项。' ;;
+        esac
+
+        entries=()
+        paths=()
+        total_bytes=0
+        mapfile -d '' -t entries < <(
+            find "$H2M_BACKUP_DIR" -maxdepth 1 -type f -name 'hysteria-config-*.tar.gz' -printf '%T@ %p\0' |
+                sort -z -nr
+        )
+        for record in "${entries[@]}"; do paths+=("${record#* }"); done
+        count="${#paths[@]}"
     done
 }
 
@@ -958,6 +1059,7 @@ config_manager_menu() {
         echo '8. 查看配置备份列表'
         echo '9. 从备份恢复配置'
         echo '10. 导出配置到指定路径'
+        echo '11. 管理配置备份（统计/删除/清理）'
         echo '提示：编辑会保留未修改的配置项，但 YAML 注释和排版会被规范化。'
         echo '0. 返回'
         local choice
@@ -973,6 +1075,7 @@ config_manager_menu() {
             8) config_backup_list; pause ;;
             9) config_backup_restore; pause ;;
             10) config_export; pause ;;
+            11) config_backup_cleanup; pause ;;
             0) return 0 ;;
             *) warn '无效选项。' ;;
         esac

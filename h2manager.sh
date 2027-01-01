@@ -749,25 +749,55 @@ config_backup_restore() {
     archive="$H2M_BACKUP_DIR/${archives[$((choice - 1))]}"
 
     if ! python3 - "$archive" <<'PY'
-import sys,tarfile
-path=sys.argv[1]
+import sys, tarfile
+path = sys.argv[1]
 try:
-    with tarfile.open(path,"r:gz") as tf:
-        members=tf.getmembers()
-        found=False
+    with tarfile.open(path, "r:gz") as tf:
+        members = tf.getmembers()
+        entries = {}
+        found_config = False
+
         for member in members:
-            name=member.name.lstrip("./")
-            parts=name.split("/")
-            if name.startswith("/") or ".." in parts or not parts or parts[0]!="hysteria":
-                raise ValueError("归档包含越界或非 hysteria 路径")
+            raw_name = member.name
+            if not raw_name or raw_name.startswith("/") or "\\" in raw_name or "\x00" in raw_name:
+                raise ValueError("归档包含空路径、绝对路径或非法路径")
+
+            name = raw_name[:-1] if raw_name.endswith("/") else raw_name
+            parts = name.split("/")
+            if (not name or any(part in ("", ".", "..") for part in parts)
+                    or parts[0] != "hysteria"):
+                raise ValueError("归档包含越界、非规范或非 hysteria 路径")
+
             if not (member.isdir() or member.isfile()):
                 raise ValueError("归档包含符号链接、硬链接或特殊文件，出于安全考虑拒绝恢复")
-            if name=="hysteria/config.yaml" and member.isfile():
-                found=True
-        if not found:
+            if name == "hysteria" and not member.isdir():
+                raise ValueError("归档根路径 hysteria 必须是目录")
+
+            kind = "dir" if member.isdir() else "file"
+            if name in entries:
+                raise ValueError("归档包含重复路径：" + name)
+            entries[name] = kind
+
+            if name == "hysteria/config.yaml":
+                if kind != "file":
+                    raise ValueError("hysteria/config.yaml 必须是普通文件")
+                found_config = True
+
+        if not found_config:
             raise ValueError("备份中缺少 hysteria/config.yaml")
+
+        for name, kind in entries.items():
+            parts = name.split("/")
+            for index in range(1, len(parts)):
+                parent = "/".join(parts[:index])
+                if entries.get(parent) == "file":
+                    raise ValueError("归档存在文件与子路径冲突：" + parent)
+            if kind == "file":
+                prefix = name + "/"
+                if any(other.startswith(prefix) for other in entries):
+                    raise ValueError("归档存在文件与子路径冲突：" + name)
 except Exception as exc:
-    print("[错误] 备份归档检查失败："+str(exc),file=sys.stderr)
+    print("[错误] 备份归档检查失败：" + str(exc), file=sys.stderr)
     sys.exit(1)
 PY
     then
@@ -775,12 +805,11 @@ PY
         return 1
     fi
 
-    stage="$(mktemp -d /etc/.hysteria-restore.XXXXXX)" || return 1
-    if ! tar -xzf "$archive" -C "$stage" --no-same-owner; then
-        rm -rf -- "$stage"
-        error '解压备份失败，当前配置未改变。'
+    if [[ -L "$HY2_CONFIG_DIR" || ( -e "$HY2_CONFIG_DIR" && ! -d "$HY2_CONFIG_DIR" ) ]]; then
+        error '当前 Hysteria 配置路径不是普通目录（可能是符号链接或特殊文件），为避免误操作已取消恢复。'
         return 1
     fi
+
     if [[ ! -s "$stage/hysteria/config.yaml" ]] || ! config_validate_file "$stage/hysteria/config.yaml"; then
         rm -rf -- "$stage"
         error '备份中的配置文件验证失败，当前配置未改变。'

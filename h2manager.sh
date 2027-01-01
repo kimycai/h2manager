@@ -596,7 +596,7 @@ print(a.get("type",""))
 PY
 )" || return 1
             if [[ "$auth_type" != "password" ]]; then
-                error "当前认证类型为 \${auth_type:-未配置}，快捷改密仅支持 auth.type=password；未修改配置。"
+                error "当前认证类型为 ${auth_type:-未配置}，快捷改密仅支持 auth.type=password；未修改配置。"
                 return 1
             fi
             read -r -s -p '输入新的认证密码：' value || return 1
@@ -714,14 +714,14 @@ config_backup_list() {
         return 0
     fi
     mapfile -t archives < <(find "$H2M_BACKUP_DIR" -maxdepth 1 -type f -name 'hysteria-config-*.tar.gz' -printf '%f\n' | sort -r)
-    if [[ "\${#archives[@]}" -eq 0 ]]; then
+    if [[ "${#archives[@]}" -eq 0 ]]; then
         info '尚无 Hysteria 配置备份。'
         return 0
     fi
     printf '%-4s %-42s %-12s %s\n' '序号' '备份文件' '大小' '修改时间'
-    for i in "\${!archives[@]}"; do
-        archive="$H2M_BACKUP_DIR/\${archives[$i]}"
-        printf '%-4s %-42s %-12s %s\n' "$((i + 1))" "\${archives[$i]}" "$(du -h "$archive" | cut -f1)" "$(date -r "$archive" '+%Y-%m-%d %H:%M:%S')"
+    for i in "${!archives[@]}"; do
+        archive="$H2M_BACKUP_DIR/${archives[$i]}"
+        printf '%-4s %-42s %-12s %s\n' "$((i + 1))" "${archives[$i]}" "$(du -h "$archive" | cut -f1)" "$(date -r "$archive" '+%Y-%m-%d %H:%M:%S')"
     done
 }
 
@@ -732,21 +732,21 @@ config_backup_restore() {
     ensure_yaml_dependency || return 1
     [[ -d "$H2M_BACKUP_DIR" ]] || { info '尚无配置备份。'; return 0; }
     mapfile -t archives < <(find "$H2M_BACKUP_DIR" -maxdepth 1 -type f -name 'hysteria-config-*.tar.gz' -printf '%f\n' | sort -r)
-    if [[ "\${#archives[@]}" -eq 0 ]]; then
+    if [[ "${#archives[@]}" -eq 0 ]]; then
         info '尚无 Hysteria 配置备份。'
         return 0
     fi
 
     echo '可用配置备份（最新的排在前面）：'
     local i
-    for i in "\${!archives[@]}"; do
-        printf '%2d) %s  (%s)\n' "$((i + 1))" "\${archives[$i]}" "$(date -r "$H2M_BACKUP_DIR/\${archives[$i]}" '+%Y-%m-%d %H:%M:%S')"
+    for i in "${!archives[@]}"; do
+        printf '%2d) %s  (%s)\n' "$((i + 1))" "${archives[$i]}" "$(date -r "$H2M_BACKUP_DIR/${archives[$i]}" '+%Y-%m-%d %H:%M:%S')"
     done
     read -r -p '输入要恢复的备份序号（0 取消）：' choice || return 1
     [[ "$choice" =~ ^[0-9]+$ ]] || { error '请输入有效序号。'; return 1; }
     (( choice == 0 )) && return 0
-    (( choice >= 1 && choice <= \${#archives[@]} )) || { error '备份序号超出范围。'; return 1; }
-    archive="$H2M_BACKUP_DIR/\${archives[$((choice - 1))]}"
+    (( choice >= 1 && choice <= ${#archives[@]} )) || { error '备份序号超出范围。'; return 1; }
+    archive="$H2M_BACKUP_DIR/${archives[$((choice - 1))]}"
 
     if ! python3 - "$archive" <<'PY'
 import sys,tarfile

@@ -810,6 +810,13 @@ PY
         return 1
     fi
 
+    stage="$(mktemp -d /etc/.hysteria-restore.XXXXXX)" || return 1
+    if ! tar -xzf "$archive" -C "$stage" --no-same-owner --no-same-permissions; then
+        rm -rf -- "$stage"
+        error '解压备份失败，当前配置未改变。'
+        return 1
+    fi
+
     if [[ ! -s "$stage/hysteria/config.yaml" ]] || ! config_validate_file "$stage/hysteria/config.yaml"; then
         rm -rf -- "$stage"
         error '备份中的配置文件验证失败，当前配置未改变。'

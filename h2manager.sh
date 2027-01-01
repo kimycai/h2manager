@@ -1294,6 +1294,164 @@ PY
 }
 
 
+
+client_link_generate() {
+    ensure_yaml_dependency || return 1
+    require_command openssl || return 1
+    [[ -s "$HY2_CONFIG_FILE" ]] || {
+        error '配置文件不存在或为空，请先完成服务器配置。'
+        return 1
+    }
+
+    local server_address display_name
+    echo '客户端连接地址应填写客户端实际能够访问的公网 IP 或域名。'
+    echo '注意：此地址不等同于证书 SAN；本功能不会申请或管理域名证书。'
+    read -r -p '服务器公网 IP/域名：' server_address || return 1
+    [[ -n "$server_address" ]] || { error '连接地址不能为空。'; return 1; }
+    read -r -p '客户端节点名称 [Hysteria-2]：' display_name || return 1
+    display_name="\${display_name:-Hysteria-2}"
+
+    echo
+    warn '生成的链接包含认证密码，等同于登录凭据。请勿公开分享或发送给不可信人员。'
+    python3 - "$HY2_CONFIG_FILE" "$server_address" "$display_name" <<'PY'
+import ipaddress
+import os
+import re
+import subprocess
+import sys
+from urllib.parse import quote, urlencode
+import yaml
+
+config_path, address, name = sys.argv[1:4]
+
+def fail(message):
+    print("[错误] " + message, file=sys.stderr)
+    raise SystemExit(1)
+
+def run(args):
+    return subprocess.run(args, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, check=False)
+
+try:
+    with open(config_path, encoding="utf-8") as stream:
+        cfg = yaml.safe_load(stream)
+except Exception as exc:
+    fail("读取 YAML 配置失败：" + str(exc))
+
+if not isinstance(cfg, dict):
+    fail("配置顶层必须是 mapping。")
+
+auth = cfg.get("auth")
+if not isinstance(auth, dict) or auth.get("type") != "password":
+    fail("当前仅支持 auth.type=password 的客户端链接生成方式。")
+password = auth.get("password")
+if not isinstance(password, str) or not password:
+    fail("配置中没有有效的 password 认证密码。")
+
+listen = cfg.get("listen", ":443")
+if not isinstance(listen, str) or not listen.strip():
+    fail("listen 配置无效。")
+listen = listen.strip()
+if listen.startswith("realm://"):
+    fail("当前不支持 Hysteria Realms 监听模式的链接生成。")
+
+if listen.startswith("["):
+    match = re.fullmatch(r"\[([^\]]+)\]:(\d+)", listen)
+    if not match:
+        fail("无法识别 IPv6 listen 格式，要求形如 [::]:443。")
+    try:
+        ipaddress.IPv6Address(match.group(1))
+    except ValueError:
+        fail("listen 中的 IPv6 地址无效。")
+    port_text = match.group(2)
+else:
+    if ":" in listen:
+        bind_host, separator, port_text = listen.rpartition(":")
+        if not separator or ":" in bind_host:
+            fail("IPv6 listen 地址必须使用方括号，例如 [::]:443。")
+    else:
+        port_text = listen
+
+if not port_text.isdigit():
+    fail("当前只支持单个固定监听端口，不支持端口范围或端口跳跃。")
+port = int(port_text)
+if not 1 <= port <= 65535:
+    fail("listen 端口必须在 1–65535 范围内。")
+
+try:
+    parsed_ip = ipaddress.ip_address(address)
+    host = parsed_ip.compressed
+    hostport = f"[{host}]:{port}" if parsed_ip.version == 6 else f"{host}:{port}"
+except ValueError:
+    raw_host = address.rstrip(".")
+    try:
+        host = raw_host.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        fail("服务器域名格式无效。")
+    if len(host) > 253 or not host:
+        fail("服务器域名长度无效。")
+    labels = host.split(".")
+    if any(not label or len(label) > 63 or
+           not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+           for label in labels):
+        fail("服务器地址不是有效的 IP 或域名。")
+    hostport = f"{host}:{port}"
+
+tls = cfg.get("tls")
+if not isinstance(tls, dict):
+    fail("配置中没有自有 TLS 证书；当前仅支持自签 TLS。")
+cert = tls.get("cert")
+key = tls.get("key")
+if not isinstance(cert, str) or not os.path.isabs(cert):
+    fail("TLS cert 必须是有效的绝对路径。")
+if not isinstance(key, str) or not os.path.isabs(key):
+    fail("TLS key 必须是有效的绝对路径。")
+for label, path in (("证书", cert), ("私钥", key)):
+    if os.path.islink(path) or not os.path.isfile(path):
+        fail(f"TLS {label}不是普通文件，或文件不存在：{path}")
+
+check = run(["openssl", "x509", "-in", cert, "-noout", "-checkend", "0"])
+if check.returncode:
+    fail("TLS 证书已过期或无法读取。")
+identity = run(["openssl", "x509", "-in", cert, "-noout", "-issuer", "-subject"])
+identity_lines = [line.split("=", 1)[1].strip()
+                  for line in identity.stdout.splitlines() if "=" in line]
+if identity.returncode or len(identity_lines) < 2 or identity_lines[0] != identity_lines[1]:
+    fail("证书不是可确认的自签证书。")
+verified = run(["openssl", "verify", "-CAfile", cert, cert])
+if verified.returncode:
+    fail("自签证书验证失败：" + verified.stderr.strip())
+cert_pub = run(["openssl", "x509", "-in", cert, "-pubkey", "-noout"])
+key_pub = run(["openssl", "pkey", "-in", key, "-pubout"])
+if cert_pub.returncode or key_pub.returncode or cert_pub.stdout.strip() != key_pub.stdout.strip():
+    fail("TLS 证书与私钥不匹配，或私钥无法读取。")
+
+fingerprint_result = run(["openssl", "x509", "-in", cert, "-noout", "-fingerprint", "-sha256"])
+if fingerprint_result.returncode or "=" not in fingerprint_result.stdout:
+    fail("无法读取证书 SHA-256 指纹。")
+fingerprint = fingerprint_result.stdout.strip().split("=", 1)[1].replace(":", "").upper()
+if not re.fullmatch(r"[0-9A-F]{64}", fingerprint):
+    fail("证书 SHA-256 指纹格式异常。")
+fingerprint = ":".join(fingerprint[i:i+2] for i in range(0, 64, 2))
+
+query = urlencode(
+    [("insecure", "1"), ("pinSHA256", fingerprint)],
+    quote_via=quote,
+    safe="",
+)
+uri = f"hysteria2://{quote(password, safe='')}@{hostport}/?{query}#{quote(name, safe='')}"
+print()
+print("========== Hysteria 2 客户端链接 ==========")
+print(uri)
+print()
+print("服务器地址：" + host)
+print("UDP 端口：" + str(port))
+print("TLS 信任：insecure=1 + pinSHA256（证书指纹固定）")
+print("SHA-256 指纹：" + fingerprint)
+print("提示：重新生成服务器证书后，必须重新生成并更新客户端链接。")
+PY
+}
+
 config_manager_menu() {
     while true; do
         echo
@@ -1310,6 +1468,7 @@ config_manager_menu() {
         echo '10. 导出配置到指定路径'
         echo '11. 管理配置备份（统计/删除/清理）'
         echo '12. 自签 TLS 证书管理'
+        echo '13. 生成客户端连接链接（hysteria2://）'
         echo '提示：编辑会保留未修改的配置项，但 YAML 注释和排版会被规范化。'
         echo '0. 返回'
         local choice
@@ -1327,6 +1486,7 @@ config_manager_menu() {
             10) config_export; pause ;;
             11) config_backup_cleanup; pause ;;
             12) tls_manager_menu ;;
+            13) client_link_generate; pause ;;
             0) return 0 ;;
             *) warn '无效选项。' ;;
         esac

@@ -1,0 +1,28 @@
+name: Firewall regression tests
+
+on:
+  push:
+    branches: [rebuild-v2]
+  pull_request:
+    branches: [rebuild-v2]
+
+permissions:
+  contents: read
+
+jobs:
+  firewall-tests:
+    name: Firewall tests (Ubuntu ${{ matrix.ubuntu }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run isolated firewall tests
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            ubuntu:${{ matrix.ubuntu }} \
+            bash tests/firewall-test.sh

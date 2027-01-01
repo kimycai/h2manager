@@ -41,6 +41,8 @@ manager_upgrade_from_github() {
     install -d -m 755 "$(dirname "$H2M_INSTALL_PATH")"
     tmp="$(mktemp "${H2M_INSTALL_PATH}.tmp.XXXXXX")" || return 1
     curl -fL --connect-timeout 15 --retry 2 "$H2M_RAW_URL" -o "$tmp" || { rm -f "$tmp"; error "下载失败，当前版本未改变"; return 1; }
+    [[ -s "$tmp" ]] || { rm -f "$tmp"; error "下载文件为空，当前版本未改变"; return 1; }
+    [[ "$(head -n 1 "$tmp")" == '#!/usr/bin/env bash' ]] || { rm -f "$tmp"; error "下载文件不是预期的 Bash 脚本"; return 1; }
     bash -n "$tmp" || { rm -f "$tmp"; error "新脚本语法检查失败"; return 1; }
     install -d -m 700 "$H2M_BACKUP_DIR"
     if [[ -f "$H2M_INSTALL_PATH" ]]; then
@@ -106,12 +108,16 @@ backup_hysteria_config() {
     local timestamp archive
     timestamp="$(date +%Y%m%d-%H%M%S)"
     install -d -m 700 "$H2M_BACKUP_DIR"
-    archive="$H2M_BACKUP_DIR/hysteria-config-$timestamp.tar.gz"
+    archive="$(mktemp "$H2M_BACKUP_DIR/hysteria-config-$timestamp.XXXXXX.tar.gz")" || {
+        error '无法创建配置备份文件。'
+        return 1
+    }
 
     if tar -czf "$archive" -C /etc hysteria; then
         chmod 600 "$archive"
         success "配置备份已保存：$archive"
     else
+        rm -f -- "$archive"
         error '配置备份失败，已中止后续操作。'
         return 1
     fi
@@ -152,6 +158,11 @@ install_or_upgrade_hysteria() {
     if ! curl -fsSL "$HY2_INSTALL_URL" -o "$installer"; then
         rm -f "$installer"
         error '下载官方安装脚本失败。'
+        return 1
+    fi
+    if [[ ! -s "$installer" ]]; then
+        rm -f "$installer"
+        error '官方安装脚本为空，已中止执行。'
         return 1
     fi
 
@@ -197,6 +208,11 @@ uninstall_hysteria() {
     if ! curl -fsSL "$HY2_INSTALL_URL" -o "$installer"; then
         rm -f "$installer"
         error '下载官方卸载脚本失败。'
+        return 1
+    fi
+    if [[ ! -s "$installer" ]]; then
+        rm -f "$installer"
+        error '官方卸载脚本为空，已中止执行。'
         return 1
     fi
 
@@ -247,8 +263,14 @@ stop_hysteria_service() {
         error "未找到服务：$HY2_SERVICE"
         return 1
     fi
-    if systemctl stop "$HY2_SERVICE" && ! systemctl is-active --quiet "$HY2_SERVICE"; then
-        success 'Hysteria 服务已停止。开机自启动设置未改变。'
+    if systemctl stop "$HY2_SERVICE"; then
+        local active_state
+        active_state="$(systemctl show "$HY2_SERVICE" --property=ActiveState --value 2>/dev/null || true)"
+        if [[ "$active_state" == "inactive" ]]; then
+            success 'Hysteria 服务已停止。开机自启动设置未改变。'
+            return 0
+        fi
+        error "停止命令已执行，但服务状态为：${active_state:-未知}"
     else
         error '停止服务失败，请检查 systemd 状态。'
         systemctl status "$HY2_SERVICE" --no-pager || true

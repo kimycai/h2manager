@@ -1,0 +1,27 @@
+name: Shell checks
+
+on:
+  push:
+    branches:
+      - rebuild-v2
+  pull_request:
+    branches:
+      - rebuild-v2
+
+permissions:
+  contents: read
+
+jobs:
+  bash-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Check Bash syntax
+        run: bash -n h2manager.sh
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+      - name: Run ShellCheck
+        run: shellcheck --severity=error h2manager.sh

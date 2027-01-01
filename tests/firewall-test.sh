@@ -106,10 +106,11 @@ pass 'UFW does not claim pre-existing manual rule'
 
 # Failed state write after adding rules must roll them back.
 : > "$MOCK_UFW_RULES"
+eval "$(declare -f firewall_state_add | sed '1s/firewall_state_add/firewall_state_add_real/')"
 firewall_state_add() { return 1; }
 if firewall_ufw_add 9443; then fail 'expected UFW state-write failure'; fi
 [[ ! -s "$MOCK_UFW_RULES" ]] || fail 'UFW rollback left rules behind'
-unset -f firewall_state_add
+firewall_state_add() { firewall_state_add_real "$@"; }
 pass 'UFW rolls back when ownership record cannot be written'
 
 # Original firewalld zone must be used even after default-zone changes.

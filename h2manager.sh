@@ -314,6 +314,138 @@ show_hysteria_logs() {
     journalctl -u "$HY2_SERVICE" -n 100 --no-pager
 }
 
+
+ensure_yaml_dependency() {
+    require_command python3 || return 1
+    python3 -c 'import yaml' >/dev/null 2>&1 && return 0
+    info '正在安装配置解析依赖 python3-yaml……'
+    apt-get update && apt-get install -y python3-yaml || { error '安装 PyYAML 失败。'; return 1; }
+    python3 -c 'import yaml' >/dev/null 2>&1
+}
+config_validate_file() {
+    python3 - "$1" <<'PY'
+import os,sys,yaml
+try:
+ with open(sys.argv[1],encoding="utf-8") as f: c=yaml.safe_load(f)
+except Exception as e: sys.exit("[错误] YAML 解析失败: "+str(e))
+if not isinstance(c,dict): sys.exit("[错误] 配置顶层必须是 mapping。")
+a=c.get("auth")
+if not isinstance(a,dict) or a.get("type")!="password" or not isinstance(a.get("password"),str) or not a["password"]: sys.exit("[错误] auth/password 配置无效。")
+t,m=c.get("tls"),c.get("acme")
+if bool(t)==bool(m): sys.exit("[错误] tls 与 acme 必须且只能配置一项。")
+if t:
+ if not isinstance(t,dict): sys.exit("[错误] tls 结构无效。")
+ for k in ("cert","key"):
+  v=t.get(k)
+  if not isinstance(v,str) or not os.path.isabs(v) or not os.path.isfile(v) or not os.access(v,os.R_OK): sys.exit("[错误] TLS "+k+" 路径无效或不可读。")
+if m:
+ d=m.get("domains") if isinstance(m,dict) else None
+ if not isinstance(d,list) or not d or not all(isinstance(x,str) and x.strip() for x in d): sys.exit("[错误] acme.domains 必须是非空域名列表。")
+l=c.get("listen",":443")
+if not isinstance(l,str) or not l.strip(): sys.exit("[错误] listen 无效。")
+print("[成功] YAML 语法及管理器基础结构检查通过。")
+PY
+}
+config_validate() {
+    ensure_yaml_dependency || return 1
+    [[ -s "$HY2_CONFIG_FILE" ]] || { error '配置文件不存在或为空。'; return 1; }
+    config_validate_file "$HY2_CONFIG_FILE"
+}
+config_show_summary() {
+    ensure_yaml_dependency || return 1
+    [[ -s "$HY2_CONFIG_FILE" ]] || { error '配置文件不存在或为空。'; return 1; }
+    python3 - "$HY2_CONFIG_FILE" <<'PY'
+import sys,yaml
+with open(sys.argv[1],encoding="utf-8") as f: c=yaml.safe_load(f) or {}
+a=c.get("auth") or {}; t=c.get("tls") or {}; m=c.get("acme") or {}
+print("监听地址: "+str(c.get("listen",":443")))
+print("认证类型: "+str(a.get("type","未配置")))
+print("认证密码: "+("已设置（隐藏）" if a.get("password") else "未设置"))
+if t:
+ print("TLS 模式: 自有证书")
+ print("证书: "+str(t.get("cert","")))
+ print("私钥: "+str(t.get("key","")))
+elif m:
+ print("TLS 模式: ACME")
+ print("域名: "+", ".join(m.get("domains",[])))
+PY
+}
+config_create_wizard() {
+    ensure_yaml_dependency || return 1
+    if [[ -s "$HY2_CONFIG_FILE" ]]; then
+        warn '已有配置，为保护高级选项，本阶段不允许向导覆盖。'
+        config_show_summary
+        return 1
+    fi
+    local listen mode domain email cert key password tmp
+    read -r -p '监听地址 [默认 :443]：' listen || return 1
+    [[ -n "$listen" ]] || listen=":443"
+    read -r -p 'TLS 模式（1 自有证书 / 2 ACME）[1]：' mode || return 1
+    [[ -n "$mode" ]] || mode="1"
+    case "$mode" in
+      1)
+        read -r -p '证书绝对路径：' cert || return 1
+        read -r -p '私钥绝对路径：' key || return 1
+        [[ "$cert" == /* && "$key" == /* ]] || { error '必须使用绝对路径。'; return 1; }
+        ;;
+      2)
+        read -r -p '服务端域名：' domain || return 1
+        read -r -p 'ACME 邮箱（可留空）：' email || return 1
+        [[ -n "$domain" ]] || { error '域名不能为空。'; return 1; }
+        ;;
+      *) error '无效的 TLS 模式。'; return 1 ;;
+    esac
+    read -r -s -p '客户端认证密码：' password || return 1
+    echo
+    [[ -n "$password" ]] || { error '密码不能为空。'; return 1; }
+    install -d -m 750 "$HY2_CONFIG_DIR"
+    tmp="$(mktemp "$HY2_CONFIG_DIR/.config.yaml.XXXXXX")" || return 1
+    if ! printf '%s\0' "$listen" "$mode" "$domain" "$email" "$cert" "$key" "$password" | python3 -c '
+import json,sys
+v=sys.stdin.buffer.read().decode().split(chr(0))
+listen,mode,domain,email,cert,key,password=v[:7]
+q=lambda x: json.dumps(x,ensure_ascii=False)
+o=["listen: "+q(listen)]
+if mode=="1":
+ o += ["tls:","  cert: "+q(cert),"  key: "+q(key)]
+else:
+ o += ["acme:","  domains:","    - "+q(domain)]
+ if email.strip(): o += ["  email: "+q(email)]
+o += ["auth:","  type: password","  password: "+q(password)]
+sys.stdout.write(chr(10).join(o)+chr(10))
+' > "$tmp"; then
+        rm -f "$tmp"; error '生成配置失败。'; return 1
+    fi
+    chmod 640 "$tmp"
+    if ! config_validate_file "$tmp"; then
+        rm -f "$tmp"; error '新配置验证失败，未写入正式配置。'; return 1
+    fi
+    if getent group hysteria >/dev/null 2>&1; then chown root:hysteria "$tmp"; else chown root:root "$tmp"; fi
+    mv -f "$tmp" "$HY2_CONFIG_FILE" || { rm -f "$tmp"; error '原子替换失败。'; return 1; }
+    chmod 640 "$HY2_CONFIG_FILE"
+    success "配置已保存：$HY2_CONFIG_FILE"
+}
+config_manager_menu() {
+    while true; do
+        echo
+        echo '========== 配置管理 =========='
+        echo '1. 验证配置'
+        echo '2. 查看配置摘要（隐藏密码）'
+        echo '3. 创建初始配置向导'
+        echo '0. 返回'
+        local choice
+        read -r -p '请选择：' choice || return 0
+        case "$choice" in
+            1) config_validate; pause ;;
+            2) config_show_summary; pause ;;
+            3) config_create_wizard; pause ;;
+            11) config_manager_menu ;;
+            0) return 0 ;;
+            *) warn '无效选项。' ;;
+        esac
+    done
+}
+
 main() {
     require_root
     check_ubuntu_support
@@ -334,6 +466,7 @@ main() {
         printf '%s\n' "8. 重启服务"
         printf '%s\n' "9. 查看服务状态"
         printf '%s\n' "10. 查看最近日志"
+        echo "11. 配置管理"
         printf '%s\n' "0. 退出"
         printf '%s' "请选择："
         local choice

@@ -706,6 +706,126 @@ PY
     fi
 }
 
+config_backup_list() {
+    local -a archives=()
+    local i archive
+    if [[ ! -d "$H2M_BACKUP_DIR" ]]; then
+        info '尚无配置备份目录。'
+        return 0
+    fi
+    mapfile -t archives < <(find "$H2M_BACKUP_DIR" -maxdepth 1 -type f -name 'hysteria-config-*.tar.gz' -printf '%f\n' | sort -r)
+    if [[ "\${#archives[@]}" -eq 0 ]]; then
+        info '尚无 Hysteria 配置备份。'
+        return 0
+    fi
+    printf '%-4s %-42s %-12s %s\n' '序号' '备份文件' '大小' '修改时间'
+    for i in "\${!archives[@]}"; do
+        archive="$H2M_BACKUP_DIR/\${archives[$i]}"
+        printf '%-4s %-42s %-12s %s\n' "$((i + 1))" "\${archives[$i]}" "$(du -h "$archive" | cut -f1)" "$(date -r "$archive" '+%Y-%m-%d %H:%M:%S')"
+    done
+}
+
+config_backup_restore() {
+    local -a archives=()
+    local choice archive stage rollback
+    require_command tar || return 1
+    ensure_yaml_dependency || return 1
+    [[ -d "$H2M_BACKUP_DIR" ]] || { info '尚无配置备份。'; return 0; }
+    mapfile -t archives < <(find "$H2M_BACKUP_DIR" -maxdepth 1 -type f -name 'hysteria-config-*.tar.gz' -printf '%f\n' | sort -r)
+    if [[ "\${#archives[@]}" -eq 0 ]]; then
+        info '尚无 Hysteria 配置备份。'
+        return 0
+    fi
+
+    echo '可用配置备份（最新的排在前面）：'
+    local i
+    for i in "\${!archives[@]}"; do
+        printf '%2d) %s  (%s)\n' "$((i + 1))" "\${archives[$i]}" "$(date -r "$H2M_BACKUP_DIR/\${archives[$i]}" '+%Y-%m-%d %H:%M:%S')"
+    done
+    read -r -p '输入要恢复的备份序号（0 取消）：' choice || return 1
+    [[ "$choice" =~ ^[0-9]+$ ]] || { error '请输入有效序号。'; return 1; }
+    (( choice == 0 )) && return 0
+    (( choice >= 1 && choice <= \${#archives[@]} )) || { error '备份序号超出范围。'; return 1; }
+    archive="$H2M_BACKUP_DIR/\${archives[$((choice - 1))]}"
+
+    if ! python3 - "$archive" <<'PY'
+import sys,tarfile
+path=sys.argv[1]
+try:
+    with tarfile.open(path,"r:gz") as tf:
+        members=tf.getmembers()
+        found=False
+        for member in members:
+            name=member.name.lstrip("./")
+            parts=name.split("/")
+            if name.startswith("/") or ".." in parts or not parts or parts[0]!="hysteria":
+                raise ValueError("归档包含越界或非 hysteria 路径")
+            if not (member.isdir() or member.isfile()):
+                raise ValueError("归档包含符号链接、硬链接或特殊文件，出于安全考虑拒绝恢复")
+            if name=="hysteria/config.yaml" and member.isfile():
+                found=True
+        if not found:
+            raise ValueError("备份中缺少 hysteria/config.yaml")
+except Exception as exc:
+    print("[错误] 备份归档检查失败："+str(exc),file=sys.stderr)
+    sys.exit(1)
+PY
+    then
+        error '备份未通过安全检查，未执行恢复。'
+        return 1
+    fi
+
+    stage="$(mktemp -d /etc/.hysteria-restore.XXXXXX)" || return 1
+    if ! tar -xzf "$archive" -C "$stage" --no-same-owner; then
+        rm -rf -- "$stage"
+        error '解压备份失败，当前配置未改变。'
+        return 1
+    fi
+    if [[ ! -s "$stage/hysteria/config.yaml" ]] || ! config_validate_file "$stage/hysteria/config.yaml"; then
+        rm -rf -- "$stage"
+        error '备份中的配置文件验证失败，当前配置未改变。'
+        return 1
+    fi
+
+    echo
+    warn '恢复将用备份中的整个 /etc/hysteria 目录替换当前目录。'
+    warn '备份中证书、私钥及其他文件也会一并恢复；请确认备份来源可信。'
+    confirm '确认继续恢复吗？' || { rm -rf -- "$stage"; info '已取消恢复。'; return 0; }
+
+    if [[ -d "$HY2_CONFIG_DIR" ]]; then
+        backup_hysteria_config || { rm -rf -- "$stage"; error '恢复前备份当前配置失败，已取消恢复。'; return 1; }
+    fi
+
+    rollback="$(mktemp -d /etc/.hysteria-rollback.XXXXXX)" || {
+        rm -rf -- "$stage"
+        error '无法创建恢复回滚目录。'
+        return 1
+    }
+    rmdir "$rollback" || { rm -rf -- "$stage"; return 1; }
+
+    if [[ -e "$HY2_CONFIG_DIR" ]]; then
+        mv -- "$HY2_CONFIG_DIR" "$rollback" || {
+            rm -rf -- "$stage" "$rollback"
+            error '无法暂存当前配置目录，未执行恢复。'
+            return 1
+        }
+    fi
+    if ! mv -- "$stage/hysteria" "$HY2_CONFIG_DIR"; then
+        if [[ -d "$rollback" ]]; then mv -- "$rollback" "$HY2_CONFIG_DIR" || error '严重错误：自动回滚失败，请检查 /etc 下的 .hysteria-rollback 目录。'; fi
+        rm -rf -- "$stage"
+        error '恢复替换失败，已尝试回滚当前配置。'
+        return 1
+    fi
+    rm -rf -- "$stage" "$rollback"
+    success '配置目录已从备份恢复。'
+    warn '恢复成功不代表服务已应用该配置。'
+    if confirm '现在重启 Hysteria 服务以应用恢复的配置吗？'; then
+        restart_hysteria_service
+    else
+        info '未重启服务；恢复的配置将在下次服务启动/重启时应用。'
+    fi
+}
+
 config_manager_menu() {
     while true; do
         echo
@@ -717,6 +837,8 @@ config_manager_menu() {
         echo '5. 修改认证密码（仅 password 类型）'
         echo '6. 修改 TLS 证书路径'
         echo '7. 修改 TLS 私钥路径'
+        echo '8. 查看配置备份列表'
+        echo '9. 从备份恢复配置'
         echo '提示：编辑会保留未修改的配置项，但 YAML 注释和排版会被规范化。'
         echo '0. 返回'
         local choice
@@ -729,6 +851,8 @@ config_manager_menu() {
             5) config_edit_existing password; pause ;;
             6) config_edit_existing cert; pause ;;
             7) config_edit_existing key; pause ;;
+            8) config_backup_list; pause ;;
+            9) config_backup_restore; pause ;;
             0) return 0 ;;
             *) warn '无效选项。' ;;
         esac

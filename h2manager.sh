@@ -403,13 +403,10 @@ if "tls" in cfg:
                 key_pub = run(["openssl", "pkey", "-in", key, "-pubout"])
                 if cert_pub.returncode or key_pub.returncode:
                     fail("无法读取证书或私钥公钥；请检查文件格式及私钥口令。")
+                elif cert_pub.stdout.strip() != key_pub.stdout.strip():
+                    fail("证书与私钥不匹配。")
                 else:
-                    cert_der = run(["openssl", "pkey", "-pubin", "-outform", "DER"], cert_pub.stdout)
-                    key_der = run(["openssl", "pkey", "-pubin", "-outform", "DER"], key_pub.stdout)
-                    if cert_der.returncode or key_der.returncode or cert_der.stdout != key_der.stdout:
-                        fail("证书与私钥不匹配。")
-                    else:
-                        print("[证书] 证书与私钥公钥匹配。")
+                    print("[证书] 证书与私钥公钥匹配。")
             else:
                 warn("系统未安装 openssl，跳过证书有效期和公私钥匹配检查。")
 elif "acme" in cfg:
@@ -466,15 +463,19 @@ else:
 
 # Check whether the official systemd service account can read certificate files.
 if "tls" in cfg and isinstance(tls, dict) and shutil.which("systemctl") and shutil.which("runuser"):
-    user_result = run(["systemctl", "show", service, "--property=User", "--value"])
-    service_user = user_result.stdout.strip() if user_result.returncode == 0 else ""
-    service_user = service_user or "root"
-    for label, value in (("证书", tls.get("cert")), ("私钥", tls.get("key"))):
-        if isinstance(value, str) and os.path.isfile(value):
-            readable = run(["runuser", "-u", service_user, "--", "test", "-r", value])
-            if readable.returncode:
-                fail(f"systemd 服务用户 {service_user} 无法读取 TLS {label}文件：{value}")
-    print("[权限] 按 systemd 服务用户检查 TLS 文件读取权限：" + service_user)
+    unit = run(["systemctl", "cat", service])
+    if unit.returncode == 0:
+        user_result = run(["systemctl", "show", service, "--property=User", "--value"])
+        service_user = user_result.stdout.strip() if user_result.returncode == 0 else ""
+        service_user = service_user or "root"
+        for label, value in (("证书", tls.get("cert")), ("私钥", tls.get("key"))):
+            if isinstance(value, str) and os.path.isfile(value):
+                readable = run(["runuser", "-u", service_user, "--", "test", "-r", value])
+                if readable.returncode:
+                    fail(f"systemd 服务用户 {service_user} 无法读取 TLS {label}文件：{value}")
+        print("[权限] 按 systemd 服务用户检查 TLS 文件读取权限：" + service_user)
+    else:
+        warn("尚未安装官方 systemd 服务，暂时无法核验服务用户的证书读取权限。")
 
 for item in warnings:
     print("[警告] " + item)

@@ -31,11 +31,12 @@
 - 配置备份、恢复、导出和旧备份清理
 - 配置验证及安全编辑
 - 客户端 `hysteria2://` 链接生成：从 YAML 读取 password、单个 UDP 端口和自签证书，生成带 `insecure=1` 与 `pinSHA256` 的链接；支持 IPv4、IPv6、域名及 URI 特殊字符编码
+- 防火墙管理基础功能：检测 UFW/firewalld/nftables/iptables；仅自动管理正在运行的 UFW 或 firewalld 的 Hysteria 单个 UDP 监听端口，并记录管理器创建的规则；nftables/iptables 暂只读检测
 
 ## 后续阶段
 1. TLS：已具备自签证书生成、信息/指纹查看及重新生成入口；继续完善证书权限、有效期、公私钥匹配和客户端信任配置测试。暂不支持域名证书、Let's Encrypt、ACME 或自动续期。
 2. 客户端链接：基础生成入口已实现；后续需补充特殊字符、IPv4/IPv6、端口边界及客户端实际导入兼容性测试。
-3. 防火墙：识别 UFW/firewalld/iptables/nftables，只精确管理 UDP 端口。
+3. 防火墙：基础管理入口已实现；后续需在 Ubuntu 22.04/24.04 实机验证 UFW/firewalld 的添加、删除、状态记录及规则持久化；nftables/iptables 仍只读检测，不自动改写。
 4. 诊断：联动检查配置、证书、服务、端口和日志。
 
 ## VPS 更换策略

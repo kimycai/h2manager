@@ -323,27 +323,167 @@ ensure_yaml_dependency() {
     python3 -c 'import yaml' >/dev/null 2>&1
 }
 config_validate_file() {
-    python3 - "$1" <<'PY'
-import os,sys,yaml
+    python3 - "$1" "$HY2_SERVICE" <<'PY'
+import os, re, sys, shutil, subprocess, yaml
+
+path, service = sys.argv[1:3]
+errors, warnings = [], []
+def run(args, input_text=None):
+    return subprocess.run(args, input=input_text, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, check=False)
+def fail(message): errors.append(message)
+def warn(message): warnings.append(message)
+
 try:
- with open(sys.argv[1],encoding="utf-8") as f: c=yaml.safe_load(f)
-except Exception as e: sys.exit("[错误] YAML 解析失败: "+str(e))
-if not isinstance(c,dict): sys.exit("[错误] 配置顶层必须是 mapping。")
-a=c.get("auth")
-if not isinstance(a,dict) or a.get("type")!="password" or not isinstance(a.get("password"),str) or not a["password"]: sys.exit("[错误] auth/password 配置无效。")
-t,m=c.get("tls"),c.get("acme")
-if bool(t)==bool(m): sys.exit("[错误] tls 与 acme 必须且只能配置一项。")
-if t:
- if not isinstance(t,dict): sys.exit("[错误] tls 结构无效。")
- for k in ("cert","key"):
-  v=t.get(k)
-  if not isinstance(v,str) or not os.path.isabs(v) or not os.path.isfile(v) or not os.access(v,os.R_OK): sys.exit("[错误] TLS "+k+" 路径无效或不可读。")
-if m:
- d=m.get("domains") if isinstance(m,dict) else None
- if not isinstance(d,list) or not d or not all(isinstance(x,str) and x.strip() for x in d): sys.exit("[错误] acme.domains 必须是非空域名列表。")
-l=c.get("listen",":443")
-if not isinstance(l,str) or not l.strip(): sys.exit("[错误] listen 无效。")
-print("[成功] YAML 语法及管理器基础结构检查通过。")
+    with open(path, encoding="utf-8") as stream:
+        cfg = yaml.safe_load(stream)
+except Exception as exc:
+    sys.exit("[错误] YAML 解析失败: " + str(exc))
+if not isinstance(cfg, dict):
+    sys.exit("[错误] 配置顶层必须是 mapping。")
+
+# Authentication selector and required fields.
+auth = cfg.get("auth")
+if not isinstance(auth, dict):
+    fail("auth 必须是 mapping。")
+else:
+    kind = auth.get("type")
+    if kind == "password":
+        if not isinstance(auth.get("password"), str) or not auth["password"]:
+            fail("auth.type=password 时必须设置非空 password。")
+    elif kind == "userpass":
+        users = auth.get("userpass")
+        if not isinstance(users, dict) or not users:
+            fail("auth.type=userpass 时必须设置非空 userpass mapping。")
+    elif kind == "http":
+        http = auth.get("http")
+        if not isinstance(http, dict) or not isinstance(http.get("url"), str) or not http["url"]:
+            fail("auth.type=http 时必须设置 auth.http.url。")
+    elif kind == "command":
+        command = auth.get("command")
+        if not isinstance(command, str) or not command:
+            fail("auth.type=command 时必须设置 auth.command。")
+    else:
+        fail("auth.type 必须为 password、userpass、http 或 command。")
+
+# TLS mode and certificate/key checks.
+tls, acme = cfg.get("tls"), cfg.get("acme")
+if ("tls" in cfg) == ("acme" in cfg):
+    fail("tls 与 acme 必须且只能配置其中一项。")
+if "tls" in cfg:
+    if not isinstance(tls, dict):
+        fail("tls 必须是 mapping。")
+    else:
+        cert, key = tls.get("cert"), tls.get("key")
+        for label, value in (("证书", cert), ("私钥", key)):
+            if not isinstance(value, str) or not value:
+                fail("TLS " + label + "路径未配置。")
+            elif not os.path.isabs(value):
+                fail("TLS " + label + "路径必须是绝对路径：" + value)
+            elif not os.path.isfile(value) or not os.access(value, os.R_OK):
+                fail("TLS " + label + "文件不存在或当前用户不可读：" + value)
+        if isinstance(cert, str) and os.path.isfile(cert) and isinstance(key, str) and os.path.isfile(key):
+            if shutil.which("openssl"):
+                x = run(["openssl", "x509", "-in", cert, "-noout", "-checkend", "0"])
+                if x.returncode:
+                    fail("TLS 证书已过期或无法解析：" + x.stderr.strip())
+                else:
+                    soon = run(["openssl", "x509", "-in", cert, "-noout", "-checkend", "2592000"])
+                    if soon.returncode:
+                        warn("TLS 证书将在 30 天内到期。")
+                    subject = run(["openssl", "x509", "-in", cert, "-noout", "-subject", "-dates"])
+                    if subject.returncode == 0:
+                        print("[证书] " + subject.stdout.strip().replace("\n", " | "))
+                    san = run(["openssl", "x509", "-in", cert, "-noout", "-ext", "subjectAltName"])
+                    if san.returncode == 0 and san.stdout.strip():
+                        print("[证书 SAN] " + san.stdout.strip().replace("\n", " "))
+                    else:
+                        warn("证书没有可读取的 subjectAltName 扩展；请确认客户端 SNI 与证书配置兼容。")
+                cert_pub = run(["openssl", "x509", "-in", cert, "-pubkey", "-noout"])
+                key_pub = run(["openssl", "pkey", "-in", key, "-pubout"])
+                if cert_pub.returncode or key_pub.returncode:
+                    fail("无法读取证书或私钥公钥；请检查文件格式及私钥口令。")
+                else:
+                    cert_der = run(["openssl", "pkey", "-pubin", "-outform", "DER"], cert_pub.stdout)
+                    key_der = run(["openssl", "pkey", "-pubin", "-outform", "DER"], key_pub.stdout)
+                    if cert_der.returncode or key_der.returncode or cert_der.stdout != key_der.stdout:
+                        fail("证书与私钥不匹配。")
+                    else:
+                        print("[证书] 证书与私钥公钥匹配。")
+            else:
+                warn("系统未安装 openssl，跳过证书有效期和公私钥匹配检查。")
+elif "acme" in cfg:
+    if not isinstance(acme, dict):
+        fail("acme 必须是 mapping。")
+    else:
+        domains = acme.get("domains")
+        if not isinstance(domains, list) or not domains or not all(isinstance(d, str) and d.strip() for d in domains):
+            fail("acme.domains 必须是非空域名列表。")
+
+# Listen address. Hysteria supports a single port, a port range and realm://.
+listen = cfg.get("listen", ":443")
+if not isinstance(listen, str) or not listen.strip():
+    fail("listen 必须是非空字符串。")
+elif listen.startswith("realm://"):
+    print("[监听] Hysteria Realms 模式，跳过本机 UDP 端口占用检查。")
+else:
+    endpoint = listen.rsplit(":", 1)
+    port_spec = endpoint[-1]
+    if len(endpoint) == 1:
+        port_spec = listen
+    match = re.fullmatch(r"([0-9]+)(?:-([0-9]+))?", port_spec)
+    if not match:
+        fail("无法识别 listen 端口格式：" + listen)
+    else:
+        first = int(match.group(1))
+        last = int(match.group(2) or first)
+        if not (1 <= first <= 65535 and 1 <= last <= 65535 and first <= last):
+            fail("listen 端口必须在 1–65535 范围内，且端口范围起点不得大于终点。")
+        else:
+            print("[监听] UDP 端口：" + (str(first) if first == last else f"{first}-{last}"))
+            if shutil.which("ss"):
+                result = run(["ss", "-H", "-lunp"])
+                occupied = []
+                if result.returncode == 0:
+                    for line in result.stdout.splitlines():
+                        fields = line.split()
+                        if len(fields) < 5:
+                            continue
+                        local = fields[4]
+                        port_match = re.search(r":([0-9]+)$", local)
+                        if port_match and int(port_match.group(1)) == first:
+                            proc = " ".join(fields[5:]) if len(fields) > 5 else "进程信息不可用"
+                            if "hysteria" in proc.lower():
+                                warn(f"UDP {first} 当前由 Hysteria 进程占用（可能是正在运行的本服务）。")
+                            else:
+                                occupied.append(proc)
+                if occupied:
+                    fail(f"UDP {first} 已被其他进程占用：" + "; ".join(occupied))
+                elif not result.returncode:
+                    print("[监听] 未发现其他进程占用首个 UDP 端口。")
+            else:
+                warn("系统缺少 ss 命令，跳过 UDP 端口占用检查。")
+
+# Check whether the official systemd service account can read certificate files.
+if "tls" in cfg and isinstance(tls, dict) and shutil.which("systemctl") and shutil.which("runuser"):
+    user_result = run(["systemctl", "show", service, "--property=User", "--value"])
+    service_user = user_result.stdout.strip() if user_result.returncode == 0 else ""
+    service_user = service_user or "root"
+    for label, value in (("证书", tls.get("cert")), ("私钥", tls.get("key"))):
+        if isinstance(value, str) and os.path.isfile(value):
+            readable = run(["runuser", "-u", service_user, "--", "test", "-r", value])
+            if readable.returncode:
+                fail(f"systemd 服务用户 {service_user} 无法读取 TLS {label}文件：{value}")
+    print("[权限] 按 systemd 服务用户检查 TLS 文件读取权限：" + service_user)
+
+for item in warnings:
+    print("[警告] " + item)
+for item in errors:
+    print("[错误] " + item, file=sys.stderr)
+if errors:
+    sys.exit(1)
+print("[成功] YAML、认证、TLS/ACME、监听端口及可执行的证书检查通过。")
+print("[提示] 此检查不等同于 Hysteria 完整配置语义验证或服务启动测试。")
 PY
 }
 config_validate() {

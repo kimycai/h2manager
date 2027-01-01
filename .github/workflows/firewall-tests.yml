@@ -19,6 +19,8 @@ jobs:
         ubuntu: ["22.04", "24.04"]
     steps:
       - uses: actions/checkout@v4
+      - name: Check test harness Bash syntax
+        run: bash -n tests/firewall-test.sh
       - name: Run isolated firewall tests
         run: |
           docker run --rm \

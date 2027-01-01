@@ -140,7 +140,7 @@ pass 'state-file symlink is rejected safely'
 # Drive the actual menu loop and check its add/remove dispatch.
 rm -f "$STATE/firewall-managed.rules"; firewall_state_prepare
 actions=(); firewall_apply() { actions+=("$1"); }
-printf '2\n3\n0\n' | firewall_manager_menu >/dev/null
+firewall_manager_menu >/dev/null < <(printf '2\n3\n0\n')
 [[ "${actions[*]}" == 'add remove' ]] || fail 'menu dispatch mismatch'
 pass 'firewall menu dispatches add and remove correctly'
 

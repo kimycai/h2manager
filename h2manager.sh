@@ -706,6 +706,87 @@ PY
     fi
 }
 
+config_export() {
+    require_command tar || return 1
+    [[ -d "$HY2_CONFIG_DIR" && ! -L "$HY2_CONFIG_DIR" ]] || {
+        error 'Hysteria 配置目录不存在或不是普通目录，无法导出。'
+        return 1
+    }
+
+    local default_path destination parent base tmp
+    default_path="/root/hysteria-config-$(date +%Y%m%d-%H%M%S).tar.gz"
+    echo '导出内容：整个 /etc/hysteria 配置目录（包含其中的证书、私钥及其他文件）。'
+    warn '导出文件可能包含认证密码和 TLS 私钥，请妥善保管，不要发送给他人。'
+    warn '配置引用的 /etc/hysteria 目录以外文件（例如外部证书路径）不会被打包。'
+    read -r -p "导出文件路径 [$default_path]： " destination || return 1
+    destination="\${destination:-$default_path}"
+
+    [[ "$destination" == /* ]] || {
+        error '请输入绝对路径。'
+        return 1
+    }
+    parent="$(dirname -- "$destination")"
+    base="$(basename -- "$destination")"
+    [[ -d "$parent" && ! -L "$parent" ]] || {
+        error '目标目录不存在或不是普通目录，请先创建目录。'
+        return 1
+    }
+    [[ "$base" != "." && "$base" != ".." && -n "$base" ]] || {
+        error '导出文件名无效。'
+        return 1
+    }
+    [[ ! -e "$destination" && ! -L "$destination" ]] || {
+        error '目标文件已存在，为避免覆盖已取消导出。'
+        return 1
+    }
+
+    # The restore workflow intentionally rejects links and special files.
+    # Refuse to create an archive that this manager cannot safely restore.
+    if ! python3 - "$HY2_CONFIG_DIR" <<'PY'
+import os, stat, sys
+root = sys.argv[1]
+for current, dirs, files in os.walk(root, followlinks=False):
+    for name in dirs + files:
+        path = os.path.join(current, name)
+        mode = os.lstat(path).st_mode
+        if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+            print("[错误] 配置目录包含符号链接或特殊文件：" + path, file=sys.stderr)
+            sys.exit(1)
+PY
+    then
+        error '配置目录含有符号链接或特殊文件。为确保导出的备份可由本管理器安全恢复，本次导出已取消。'
+        return 1
+    fi
+
+    umask 077
+    tmp="$(mktemp "$parent/.h2m-export.XXXXXX")" || {
+        error '无法在目标目录创建临时文件。'
+        return 1
+    }
+    if ! tar -czf "$tmp" -C /etc hysteria; then
+        rm -f -- "$tmp"
+        error '配置打包失败，未生成导出文件。'
+        return 1
+    fi
+    chmod 600 "$tmp" || {
+        rm -f -- "$tmp"
+        error '无法设置导出文件权限。'
+        return 1
+    }
+    if ! mv -n -- "$tmp" "$destination"; then
+        rm -f -- "$tmp"
+        error '导出文件保存失败。'
+        return 1
+    fi
+    if [[ -e "$tmp" ]]; then
+        rm -f -- "$tmp"
+        error '目标文件可能已被其他进程创建，未覆盖该文件。'
+        return 1
+    fi
+    success "配置已导出：$destination"
+    info '导出文件权限为 600，仅 root 可读写。'
+}
+
 config_backup_list() {
     local -a archives=()
     local i archive
@@ -875,6 +956,7 @@ config_manager_menu() {
         echo '7. 修改 TLS 私钥路径'
         echo '8. 查看配置备份列表'
         echo '9. 从备份恢复配置'
+        echo '10. 导出配置到指定路径'
         echo '提示：编辑会保留未修改的配置项，但 YAML 注释和排版会被规范化。'
         echo '0. 返回'
         local choice
@@ -889,6 +971,7 @@ config_manager_menu() {
             7) config_edit_existing key; pause ;;
             8) config_backup_list; pause ;;
             9) config_backup_restore; pause ;;
+            10) config_export; pause ;;
             0) return 0 ;;
             *) warn '无效选项。' ;;
         esac

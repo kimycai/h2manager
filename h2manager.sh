@@ -1309,7 +1309,7 @@ client_link_generate() {
     read -r -p '服务器公网 IP/域名：' server_address || return 1
     [[ -n "$server_address" ]] || { error '连接地址不能为空。'; return 1; }
     read -r -p '客户端节点名称 [Hysteria-2]：' display_name || return 1
-    display_name="\${display_name:-Hysteria-2}"
+    display_name="${display_name:-Hysteria-2}"
 
     echo
     warn '生成的链接包含认证密码，等同于登录凭据。请勿公开分享或发送给不可信人员。'

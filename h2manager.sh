@@ -1513,8 +1513,8 @@ firewall_state_prepare() {
     [[ ! -e "$H2M_FIREWALL_STATE_DIR" || -d "$H2M_FIREWALL_STATE_DIR" ]] || { error '防火墙状态目录不是目录。'; return 1; }
     install -d -o root -g root -m 700 "$H2M_FIREWALL_STATE_DIR" || return 1
     [[ -d "$H2M_FIREWALL_STATE_DIR" && ! -L "$H2M_FIREWALL_STATE_DIR" ]] || return 1
-    dir_meta="$(stat -c '%u:%h' "$H2M_FIREWALL_STATE_DIR" 2>/dev/null)" || return 1
-    [[ "$dir_meta" == "0:1" ]] || { error '防火墙状态目录必须由 root 所有。'; return 1; }
+    dir_meta="$(stat -c '%u' "$H2M_FIREWALL_STATE_DIR" 2>/dev/null)" || return 1
+    [[ "$dir_meta" == "0" ]] || { error '防火墙状态目录必须由 root 所有。'; return 1; }
     chmod 700 "$H2M_FIREWALL_STATE_DIR" || return 1
     if [[ -L "$H2M_FIREWALL_STATE_FILE" ]] || { [[ -e "$H2M_FIREWALL_STATE_FILE" ]] && [[ ! -f "$H2M_FIREWALL_STATE_FILE" ]]; }; then
         error '防火墙状态路径不是普通文件或是符号链接。'; return 1

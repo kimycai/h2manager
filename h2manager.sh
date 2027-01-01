@@ -708,6 +708,7 @@ PY
 
 config_export() {
     require_command tar || return 1
+    require_command python3 || return 1
     [[ -d "$HY2_CONFIG_DIR" && ! -L "$HY2_CONFIG_DIR" ]] || {
         error 'Hysteria 配置目录不存在或不是普通目录，无法导出。'
         return 1

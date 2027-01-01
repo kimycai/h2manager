@@ -570,6 +570,142 @@ sys.stdout.write(chr(10).join(o)+chr(10))
     chmod 640 "$HY2_CONFIG_FILE"
     success "配置已保存：$HY2_CONFIG_FILE"
 }
+config_edit_existing() {
+    local field="$1" value tmp
+    ensure_yaml_dependency || return 1
+    [[ -s "$HY2_CONFIG_FILE" ]] || { error '配置文件不存在或为空。'; return 1; }
+
+    case "$field" in
+        listen)
+            printf '当前监听地址：'
+            python3 - "$HY2_CONFIG_FILE" <<'PY'
+import sys,yaml
+with open(sys.argv[1],encoding="utf-8") as f: c=yaml.safe_load(f) or {}
+print(c.get("listen",":443"))
+PY
+            read -r -p '输入新的监听地址（例如 :443 或 :20000-50000）：' value || return 1
+            [[ -n "$value" ]] || { error '监听地址不能为空。'; return 1; }
+            ;;
+        password)
+            local auth_type
+            auth_type="$(python3 - "$HY2_CONFIG_FILE" <<'PY'
+import sys,yaml
+with open(sys.argv[1],encoding="utf-8") as f: c=yaml.safe_load(f) or {}
+a=c.get("auth") or {}
+print(a.get("type",""))
+PY
+)" || return 1
+            if [[ "$auth_type" != "password" ]]; then
+                error "当前认证类型为 \${auth_type:-未配置}，快捷改密仅支持 auth.type=password；未修改配置。"
+                return 1
+            fi
+            read -r -s -p '输入新的认证密码：' value || return 1
+            printf '\n'
+            [[ -n "$value" ]] || { error '密码不能为空。'; return 1; }
+            ;;
+        cert|key)
+            local tls_mode
+            tls_mode="$(python3 - "$HY2_CONFIG_FILE" <<'PY'
+import sys,yaml
+with open(sys.argv[1],encoding="utf-8") as f: c=yaml.safe_load(f) or {}
+print("tls" if isinstance(c.get("tls"),dict) else "acme" if "acme" in c else "unknown")
+PY
+)" || return 1
+            if [[ "$tls_mode" != "tls" ]]; then
+                error '当前配置不是自有证书 TLS 模式（可能使用 ACME），不能修改该路径。'
+                return 1
+            fi
+            if [[ "$field" == cert ]]; then
+                read -r -p '输入新的证书绝对路径：' value || return 1
+            else
+                read -r -p '输入新的私钥绝对路径：' value || return 1
+            fi
+            [[ "$value" == /* ]] || { error '必须输入绝对路径。'; return 1; }
+            ;;
+        *) error '不支持的配置字段。'; return 1 ;;
+    esac
+
+    tmp="$(mktemp "$HY2_CONFIG_DIR/.config.yaml.edit.XXXXXX")" || {
+        error '无法创建临时配置文件。'
+        return 1
+    }
+
+    # PyYAML preserves unknown configuration keys and values, but normalizes
+    # formatting and does not preserve comments.
+    if ! H2M_EDIT_FIELD="$field" H2M_EDIT_VALUE="$value" python3 - "$HY2_CONFIG_FILE" "$tmp" <<'PY'
+import os,sys,yaml
+source,destination=sys.argv[1:3]
+field=os.environ["H2M_EDIT_FIELD"]
+value=os.environ["H2M_EDIT_VALUE"]
+try:
+    with open(source,encoding="utf-8") as stream:
+        cfg=yaml.safe_load(stream)
+    if not isinstance(cfg,dict):
+        raise ValueError("配置顶层必须是 mapping")
+    if field=="listen":
+        cfg["listen"]=value
+    elif field=="password":
+        auth=cfg.get("auth")
+        if not isinstance(auth,dict) or auth.get("type")!="password":
+            raise ValueError("当前认证配置不是 password 类型")
+        auth["password"]=value
+    elif field in ("cert","key"):
+        tls=cfg.get("tls")
+        if not isinstance(tls,dict):
+            raise ValueError("当前配置没有自有证书 TLS mapping")
+        tls[field]=value
+    else:
+        raise ValueError("不支持的字段")
+    with open(destination,"w",encoding="utf-8") as stream:
+        yaml.safe_dump(cfg,stream,allow_unicode=True,sort_keys=False)
+except Exception as exc:
+    print("[错误] 生成临时配置失败: "+str(exc),file=sys.stderr)
+    sys.exit(1)
+PY
+    then
+        rm -f -- "$tmp"
+        return 1
+    fi
+
+    if ! config_validate_file "$tmp"; then
+        rm -f -- "$tmp"
+        error '修改后的配置验证失败，原配置保持不变。'
+        return 1
+    fi
+
+    chmod --reference="$HY2_CONFIG_FILE" "$tmp" || {
+        rm -f -- "$tmp"
+        error '无法保留原配置文件权限，未替换配置。'
+        return 1
+    }
+    chown --reference="$HY2_CONFIG_FILE" "$tmp" || {
+        rm -f -- "$tmp"
+        error '无法保留原配置文件属主，未替换配置。'
+        return 1
+    }
+
+    backup_hysteria_config || {
+        rm -f -- "$tmp"
+        error '备份失败，原配置保持不变。'
+        return 1
+    }
+
+    if ! mv -f -- "$tmp" "$HY2_CONFIG_FILE"; then
+        rm -f -- "$tmp"
+        error '原子替换失败，原配置未主动删除。'
+        return 1
+    fi
+
+    success "配置已保存：$HY2_CONFIG_FILE"
+    warn 'PyYAML 会规范化 YAML 排版并移除注释；未修改的配置键和值会保留。'
+    warn '配置保存成功不代表服务已应用新配置。'
+    if confirm '现在重启 Hysteria 服务以应用新配置吗？'; then
+        restart_hysteria_service
+    else
+        info '未重启服务；新配置将在下次服务启动/重启时应用。'
+    fi
+}
+
 config_manager_menu() {
     while true; do
         echo
@@ -577,6 +713,11 @@ config_manager_menu() {
         echo '1. 验证配置'
         echo '2. 查看配置摘要（隐藏密码）'
         echo '3. 创建初始配置向导'
+        echo '4. 修改监听地址/端口'
+        echo '5. 修改认证密码（仅 password 类型）'
+        echo '6. 修改 TLS 证书路径'
+        echo '7. 修改 TLS 私钥路径'
+        echo '提示：编辑会保留未修改的配置项，但 YAML 注释和排版会被规范化。'
         echo '0. 返回'
         local choice
         read -r -p '请选择：' choice || return 0
@@ -584,6 +725,10 @@ config_manager_menu() {
             1) config_validate; pause ;;
             2) config_show_summary; pause ;;
             3) config_create_wizard; pause ;;
+            4) config_edit_existing listen; pause ;;
+            5) config_edit_existing password; pause ;;
+            6) config_edit_existing cert; pause ;;
+            7) config_edit_existing key; pause ;;
             0) return 0 ;;
             *) warn '无效选项。' ;;
         esac

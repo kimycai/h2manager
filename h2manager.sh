@@ -600,7 +600,7 @@ PY
 config_create_wizard() {
     ensure_yaml_dependency || return 1
     require_command openssl || return 1
-    local listen san password tmp had_config=0 generated_tls=0
+    local listen san password tmp had_config=0
     if [[ -s "$HY2_CONFIG_FILE" ]]; then
         warn '检测到现有配置（可能是官方示例配置或已有自定义配置）。'
         config_show_summary || true
@@ -618,7 +618,6 @@ config_create_wizard() {
     if ! tls_generate_self_signed "$san"; then
         return 1
     fi
-    generated_tls=1
 
     tmp="$(mktemp "$HY2_CONFIG_DIR/.config.yaml.XXXXXX")" || {
         rm -f -- "$H2M_TLS_CERT" "$H2M_TLS_KEY"

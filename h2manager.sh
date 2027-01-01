@@ -1452,6 +1452,183 @@ print("提示：重新生成服务器证书后，必须重新生成并更新客�
 PY
 }
 
+
+readonly H2M_FIREWALL_STATE_DIR="/var/lib/h2manager"
+readonly H2M_FIREWALL_STATE_FILE="/var/lib/h2manager/firewall-managed.rules"
+
+firewall_get_configured_port() {
+    ensure_yaml_dependency || return 1
+    [[ -s "$HY2_CONFIG_FILE" ]] || { error 'Hysteria 配置不存在。'; return 1; }
+    python3 - "$HY2_CONFIG_FILE" <<'PY'
+import re,sys,yaml
+try:
+    with open(sys.argv[1],encoding="utf-8") as f: cfg=yaml.safe_load(f)
+    listen=cfg.get("listen",":443") if isinstance(cfg,dict) else None
+    if not isinstance(listen,str) or not listen.strip(): raise ValueError("listen 配置无效")
+    listen=listen.strip()
+    if listen.startswith("realm://"): raise ValueError("Realms 模式不支持本地 UDP 端口规则管理")
+    if listen.startswith("["):
+        m=re.fullmatch(r"\[[^\]]+\]:(\d+)",listen)
+        if not m: raise ValueError("无法识别 IPv6 listen 地址")
+        p=m.group(1)
+    elif ":" in listen:
+        host,sep,p=listen.rpartition(":")
+        if not sep or ":" in host: raise ValueError("IPv6 listen 必须使用方括号")
+    else: p=listen
+    if not p.isdigit(): raise ValueError("当前只支持单个固定 UDP 端口，不支持端口范围")
+    port=int(p)
+    if not 1<=port<=65535: raise ValueError("UDP 端口必须在 1–65535 范围内")
+    print(port)
+except Exception as e:
+    print("[错误] "+str(e),file=sys.stderr); sys.exit(1)
+PY
+}
+
+firewall_detect() {
+    local found=0
+    echo '========== 防火墙环境检测 =========='
+    if command -v ufw >/dev/null 2>&1; then
+        found=1; echo '[检测到] UFW'; ufw status verbose 2>&1 | sed 's/^/  /' || true
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1; then
+        found=1; echo '[检测到] firewalld'
+        firewall-cmd --state 2>&1 | sed 's/^/  状态：/'
+        firewall-cmd --get-default-zone 2>&1 | sed 's/^/  默认区域：/'
+    fi
+    if command -v nft >/dev/null 2>&1; then
+        found=1; echo '[检测到] nftables 命令'
+        nft list ruleset 2>/dev/null | head -n 35 | sed 's/^/  /' || true
+    fi
+    if command -v iptables >/dev/null 2>&1; then
+        found=1; echo '[检测到] iptables 命令'
+        iptables -S 2>/dev/null | head -n 25 | sed 's/^/  /' || true
+    fi
+    (( found )) || warn '未检测到 UFW、firewalld、nftables 或 iptables 命令。'
+    info '自动修改仅支持 UFW 和 firewalld；nftables/iptables 目前只检测展示。'
+}
+
+firewall_state_prepare() {
+    install -d -o root -g root -m 700 "$H2M_FIREWALL_STATE_DIR" || return 1
+    if [[ -L "$H2M_FIREWALL_STATE_FILE" ]] || { [[ -e "$H2M_FIREWALL_STATE_FILE" ]] && [[ ! -f "$H2M_FIREWALL_STATE_FILE" ]]; }; then
+        error '防火墙管理状态路径不是普通文件，或是符号链接，拒绝继续。'; return 1
+    fi
+    if [[ ! -e "$H2M_FIREWALL_STATE_FILE" ]]; then (umask 077; : > "$H2M_FIREWALL_STATE_FILE") || return 1; fi
+    chmod 600 "$H2M_FIREWALL_STATE_FILE"
+}
+firewall_state_has() { grep -Fqx -- "$1" "$H2M_FIREWALL_STATE_FILE"; }
+firewall_state_add() {
+    local entry="$1" tmp
+    firewall_state_has "$entry" && return 0
+    tmp="$(mktemp "$H2M_FIREWALL_STATE_FILE.XXXXXX")" || return 1
+    if ! cat -- "$H2M_FIREWALL_STATE_FILE" > "$tmp" || ! printf '%s\n' "$entry" >> "$tmp"; then rm -f -- "$tmp"; return 1; fi
+    chmod 600 "$tmp" && chown root:root "$tmp" && mv -f -- "$tmp" "$H2M_FIREWALL_STATE_FILE"
+}
+firewall_state_remove() {
+    local entry="$1" tmp
+    tmp="$(mktemp "$H2M_FIREWALL_STATE_FILE.XXXXXX")" || return 1
+    if ! awk -v target="$entry" '$0 != target' "$H2M_FIREWALL_STATE_FILE" > "$tmp"; then rm -f -- "$tmp"; return 1; fi
+    chmod 600 "$tmp" && chown root:root "$tmp" && mv -f -- "$tmp" "$H2M_FIREWALL_STATE_FILE"
+}
+firewall_show_managed() {
+    firewall_state_prepare || return 1
+    echo '========== 管理器记录的防火墙规则 =========='
+    if [[ -s "$H2M_FIREWALL_STATE_FILE" ]]; then cat -- "$H2M_FIREWALL_STATE_FILE"; else info '没有由管理器记录的防火墙规则。'; fi
+}
+
+firewall_ufw_add() {
+    local port="$1" entry="ufw|$1" status
+    firewall_state_prepare || return 1
+    status="$(ufw status 2>&1)" || { error '无法读取 UFW 状态。'; return 1; }
+    if grep -Eq "^[[:space:]]*$port/udp[[:space:]]+ALLOW([[:space:]]|$)" <<< "$status"; then
+        info "UFW 已存在 UDP $port 放行规则，不重复添加，也不认领该规则。"; return 0
+    fi
+    confirm "确认通过 UFW 放行 UDP $port 吗？" || return 0
+    if ufw allow "$port/udp" comment 'h2manager-managed'; then
+        firewall_state_add "$entry" && success "已添加 UFW UDP $port 规则。" ||
+            { error '规则已添加，但管理器所有权记录失败。'; return 1; }
+    else error 'UFW 添加规则失败。'; return 1; fi
+}
+firewall_ufw_remove() {
+    local port="$1" entry="ufw|$1" status
+    firewall_state_prepare || return 1
+    firewall_state_has "$entry" || { warn '管理器没有记录该 UFW 规则的所有权，为避免误删不执行删除。'; return 1; }
+    status="$(ufw status 2>&1)" || { error '无法读取 UFW 状态。'; return 1; }
+    if ! grep -Eq "^[[:space:]]*$port/udp[[:space:]]+ALLOW([[:space:]]|$)" <<< "$status"; then
+        warn 'UFW 当前未发现对应规则，清理过期所有权记录。'; firewall_state_remove "$entry"; return
+    fi
+    confirm "确认删除管理器记录的 UFW UDP $port 规则吗？" || return 0
+    ufw --force delete allow "$port/udp" || { error 'UFW 删除规则失败。'; return 1; }
+    firewall_state_remove "$entry" && success "已删除 UFW UDP $port 规则。"
+}
+
+firewall_firewalld_add() {
+    local port="$1" zone entry
+    firewall_state_prepare || return 1
+    [[ "$(firewall-cmd --state 2>/dev/null)" == running ]] || { error 'firewalld 未运行。'; return 1; }
+    zone="$(firewall-cmd --get-default-zone 2>/dev/null)" || return 1
+    [[ -n "$zone" ]] || { error '无法确定 firewalld 默认区域。'; return 1; }
+    entry="firewalld|$zone|$port"
+    if firewall-cmd --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
+        info "firewalld 区域 $zone 已存在 UDP $port 规则，不重复添加，也不认领。"; return 0
+    fi
+    confirm "确认在 firewalld 默认区域 $zone 永久放行 UDP $port 吗？" || return 0
+    firewall-cmd --permanent --zone="$zone" --add-port="$port/udp" || { error 'firewalld 永久规则添加失败。'; return 1; }
+    firewall-cmd --reload || { error '规则已写入永久配置，但 reload 失败；请检查 firewalld。'; return 1; }
+    firewall_state_add "$entry" && success "已在 firewalld 区域 $zone 永久放行 UDP $port。" ||
+        { error '规则已添加，但管理器所有权记录失败。'; return 1; }
+}
+firewall_firewalld_remove() {
+    local port="$1" zone entry
+    firewall_state_prepare || return 1
+    [[ "$(firewall-cmd --state 2>/dev/null)" == running ]] || { error 'firewalld 未运行。'; return 1; }
+    zone="$(firewall-cmd --get-default-zone 2>/dev/null)" || return 1
+    entry="firewalld|$zone|$port"
+    firewall_state_has "$entry" || { warn '管理器没有记录该 firewalld 规则的所有权，为避免误删不执行删除。'; return 1; }
+    if ! firewall-cmd --permanent --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
+        warn '永久配置中已不存在该规则，清理过期所有权记录。'; firewall_state_remove "$entry"; return
+    fi
+    confirm "确认从 firewalld 区域 $zone 删除管理器记录的 UDP $port 规则吗？" || return 0
+    firewall-cmd --permanent --zone="$zone" --remove-port="$port/udp" || { error 'firewalld 删除规则失败。'; return 1; }
+    firewall-cmd --reload || { error '规则已从永久配置删除，但 reload 失败；请检查 firewalld。'; return 1; }
+    firewall_state_remove "$entry" && success "已删除 firewalld UDP $port 规则。"
+}
+firewall_apply() {
+    local action="$1" port
+    require_root
+    port="$(firewall_get_configured_port)" || return 1
+    info "当前 Hysteria 配置监听 UDP 端口：$port"
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        if [[ "$action" == add ]]; then firewall_ufw_add "$port"; else firewall_ufw_remove "$port"; fi
+        return $?
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1 && [[ "$(firewall-cmd --state 2>/dev/null)" == running ]]; then
+        if [[ "$action" == add ]]; then firewall_firewalld_add "$port"; else firewall_firewalld_remove "$port"; fi
+        return $?
+    fi
+    error '未发现正在运行且受支持的 UFW/firewalld，本次不执行任何变更。'
+    info 'nftables/iptables 目前只提供只读检测。'; return 1
+}
+firewall_manager_menu() {
+    while true; do
+        echo; echo '========== 防火墙管理 =========='
+        echo '1. 检测防火墙及查看状态'
+        echo '2. 放行 Hysteria 当前 UDP 监听端口'
+        echo '3. 删除管理器创建的 UDP 放行规则'
+        echo '4. 查看管理器记录的规则'
+        echo '0. 返回'
+        local choice
+        read -r -p '请选择：' choice || return 0
+        case "$choice" in
+            1) firewall_detect; pause ;;
+            2) firewall_apply add; pause ;;
+            3) firewall_apply remove; pause ;;
+            4) firewall_show_managed; pause ;;
+            0) return 0 ;;
+            *) warn '无效选项。' ;;
+        esac
+    done
+}
+
 config_manager_menu() {
     while true; do
         echo
@@ -1514,6 +1691,7 @@ main() {
         printf '%s\n' "9. 查看服务状态"
         printf '%s\n' "10. 查看最近日志"
         echo "11. 配置管理"
+        echo "12. 防火墙管理"
         printf '%s\n' "0. 退出"
         printf '%s' "请选择："
         local choice
@@ -1530,6 +1708,7 @@ main() {
             9) show_hysteria_status; pause ;;
             10) show_hysteria_logs; pause ;;
             11) config_manager_menu ;;
+            12) firewall_manager_menu ;;
             0) return 0 ;;
             *) warn "无效选项"; pause ;;
         esac

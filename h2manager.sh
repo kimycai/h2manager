@@ -27,8 +27,8 @@ manager_install_or_update() {
     bash -n "$tmp" || { rm -f "$tmp"; error "语法检查失败，未安装"; return 1; }
     if [[ -f "$H2M_INSTALL_PATH" ]]; then
         install -d -m 700 "$H2M_BACKUP_DIR"
-        backup="$H2M_BACKUP_DIR/h2manager-$(date +%Y%m%d-%H%M%S).sh"
-        cp -p "$H2M_INSTALL_PATH" "$backup" || { rm -f "$tmp"; error "旧版本备份失败"; return 1; }
+        backup="$(mktemp "$H2M_BACKUP_DIR/h2manager-$(date +%Y%m%d-%H%M%S).XXXXXX.sh")" || { rm -f "$tmp"; error "无法创建旧版本备份文件"; return 1; }
+        cp -p "$H2M_INSTALL_PATH" "$backup" || { rm -f "$backup" "$tmp"; error "旧版本备份失败"; return 1; }
         chmod 600 "$backup"
     fi
     chmod 700 "$tmp"; chown root:root "$tmp"
@@ -46,8 +46,8 @@ manager_upgrade_from_github() {
     bash -n "$tmp" || { rm -f "$tmp"; error "新脚本语法检查失败"; return 1; }
     install -d -m 700 "$H2M_BACKUP_DIR"
     if [[ -f "$H2M_INSTALL_PATH" ]]; then
-        backup="$H2M_BACKUP_DIR/h2manager-$(date +%Y%m%d-%H%M%S).sh"
-        cp -p "$H2M_INSTALL_PATH" "$backup" || { rm -f "$tmp"; error "升级前备份失败"; return 1; }
+        backup="$(mktemp "$H2M_BACKUP_DIR/h2manager-$(date +%Y%m%d-%H%M%S).XXXXXX.sh")" || { rm -f "$tmp"; error "无法创建升级备份文件"; return 1; }
+        cp -p "$H2M_INSTALL_PATH" "$backup" || { rm -f "$backup" "$tmp"; error "升级前备份失败"; return 1; }
         chmod 600 "$backup"
     fi
     chmod 700 "$tmp"; chown root:root "$tmp"

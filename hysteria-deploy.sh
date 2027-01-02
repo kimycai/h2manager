@@ -518,12 +518,14 @@ configure_firewall() {
         return 0
     fi
 
-    if iptables -C INPUT -p udp --dport "$port" -j ACCEPT >/dev/null 2>&1; then
-        printf "${GREEN}UDP %s 放行规则已存在，无需重复添加。${NC}\n" "$port"
+    local accept_line deny_line
+    accept_line=$(iptables -L INPUT -n --line-numbers | awk -v p="$port" '$2 == "ACCEPT" && $0 ~ ("udp dpt:" p "([[:space:]]|$)") {print $1; exit}')
+    deny_line=$(iptables -L INPUT -n --line-numbers | awk '$2 == "DROP" || $2 == "REJECT" {print $1; exit}')
+    if [[ -n "$accept_line" ]] && { [[ -z "$deny_line" ]] || (( accept_line < deny_line )); }; then
+        printf "${GREEN}UDP %s 放行规则已存在且位于首个 DROP/REJECT 之前，无需重复添加。${NC}\n" "$port"
     else
-        reject_line=$(iptables -L INPUT -n --line-numbers | awk '$2 == "DROP" || $2 == "REJECT" {print $1; exit}')
-        if [ -n "$reject_line" ]; then
-            iptables -I INPUT "$reject_line" -p udp --dport "$port" -j ACCEPT || {
+        if [[ -n "$deny_line" ]]; then
+            iptables -I INPUT "$deny_line" -p udp --dport "$port" -j ACCEPT || {
                 printf "${RED}添加规则失败；未清空或重置任何现有规则。${NC}\n"
                 read -r -p "按回车键返回菜单..."
                 return 1
@@ -535,7 +537,7 @@ configure_firewall() {
                 return 1
             }
         fi
-        printf "${GREEN}已添加 UDP %s 放行规则。${NC}\n" "$port"
+        printf "${GREEN}已添加/前移 UDP %s 放行规则。${NC}\n" "$port"
     fi
 
     iptables -C INPUT -p udp --dport "$port" -j ACCEPT >/dev/null 2>&1 || {

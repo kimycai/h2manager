@@ -107,11 +107,11 @@ systemctl() {
             if [[ "${2:-}" == --quiet ]]; then
                 [[ "$SYSTEMCTL_TEST_ACTIVE" == active ]]
             else
-                printf '%s\\n' "$SYSTEMCTL_TEST_ACTIVE"
+                printf '%s\n' "$SYSTEMCTL_TEST_ACTIVE"
             fi
             ;;
         is-enabled)
-            printf '%s\\n' "$SYSTEMCTL_TEST_ENABLED"
+            printf '%s\n' "$SYSTEMCTL_TEST_ENABLED"
             ;;
         enable)
             if [[ "${2:-}" == --runtime ]]; then
@@ -144,7 +144,7 @@ SYSTEMCTL_TEST_ACTIVE='inactive'
 restore_previous_service_state
 assert_eq '回滚恢复原服务运行状态' 'active' "$SYSTEMCTL_TEST_ACTIVE"
 assert_eq '回滚保留原自启动关闭状态' 'disabled' "$SYSTEMCTL_TEST_ENABLED"
-printf '[通过] 服务运行中且自启动关闭时的状态回滚\\n'
+printf '[通过] 服务运行中且自启动关闭时的状态回滚\n'
 
 SERVICE_STATE_CAPTURED=0
 SYSTEMCTL_TEST_ACTIVE='inactive'
@@ -155,7 +155,7 @@ SYSTEMCTL_TEST_ENABLED='enabled'
 restore_previous_service_state
 assert_eq '回滚恢复 enabled-runtime 状态' 'enabled-runtime' "$SYSTEMCTL_TEST_ENABLED"
 assert_eq '回滚保持原服务停止状态' 'inactive' "$SYSTEMCTL_TEST_ACTIVE"
-printf '[通过] enabled-runtime 与停止状态回滚\\n'
+printf '[通过] enabled-runtime 与停止状态回滚\n'
 
 SERVICE_STATE_CAPTURED=0
 SYSTEMCTL_TEST_ENABLED='masked'
@@ -163,7 +163,7 @@ if capture_previous_service_state; then
     echo '[失败] masked 服务状态不应允许部署' >&2
     exit 1
 fi
-printf '[通过] masked 服务状态拒绝部署\\n'
+printf '[通过] masked 服务状态拒绝部署\n'
 
 SERVICE_STATE_CAPTURED=0
 SYSTEMCTL_TEST_STATIC=1
@@ -175,7 +175,7 @@ restore_previous_service_state
 assert_eq '回滚恢复 static 状态' 'static' "$SYSTEMCTL_TEST_ENABLED"
 SYSTEMCTL_TEST_STATIC=0
 unset -f systemctl
-printf '[通过] static 服务状态回滚\\n'
+printf '[通过] static 服务状态回滚\n'
 
 # Firewall ownership records must preserve prior entries and use the atomic
 # replacement helper rather than direct append operations.

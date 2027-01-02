@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # hysteria-manager.sh
 # description: official Hysteria 2 installation, uninstallation, and configuration wizard
 #可管理版本
@@ -142,6 +142,26 @@ generate_random_password() {
     LC_ALL=C tr -dc A-Za-z0-9 </dev/urandom | head -c 16
 }
 
+uri_encode() {
+    local value="$1" out="" char code i
+    for ((i=0; i<\${#value}; i++)); do
+        char="\${value:i:1}"
+        case "$char" in
+            [a-zA-Z0-9.~_-]) out+="$char" ;;
+            *) printf -v code '%d' "'$char"; printf -v char '%%%02X' "$code"; out+="$char" ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+get_certificate_fingerprint() {
+    local output
+    output=$(openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null) || return 1
+    output="\${output#*=}"
+    [[ "$output" =~ ^([A-Fa-f0-9]{2}:){31}[A-Fa-f0-9]{2}$ ]] || return 1
+    printf '%s' "\${output^^}"
+}
+
 configure_hysteria() {
     mkdir -p /etc/hysteria
     CONFIG_FILE="/etc/hysteria/config.yaml"
@@ -166,6 +186,12 @@ configure_hysteria() {
         printf "请输入自签证书的域名 (例如: kimyfly.com): "
         read self_domain
         self_domain=${self_domain:-kimyfly.com}
+        printf "请输入客户端 SNI (默认: bing.com): "
+        read link_sni
+        link_sni=${link_sni:-bing.com}
+        if [[ ! "$link_sni" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            printf "${RED}SNI 格式无效。${NC}\n"; return 1
+        fi
         printf "${YELLOW}正在为 $self_domain 生成自签证书...${NC}\n"
         
         cert_path="/etc/hysteria/server.crt"
@@ -177,7 +203,7 @@ configure_hysteria() {
         # 创建带 subjectAltName 的自签证书
         openssl req -new -x509 -days 3650 -key "$key_path" -out "$cert_path" \
             -subj "/CN=$self_domain" \
-            -addext "subjectAltName=DNS:$self_domain,DNS:*.$self_domain" 2>/dev/null
+            -addext "subjectAltName=DNS:$self_domain,DNS:*.$self_domain,DNS:$link_sni" 2>/dev/null
             
         printf "${GREEN}证书已生成: $cert_path${NC}\n"
         tls_config="tls:
@@ -242,24 +268,10 @@ EOF
 
     printf "${GREEN}配置已保存到 $CONFIG_FILE${NC}\n"
     
-    # 生成客户端链接
-    printf "${YELLOW}正在获取公网 IP 以生成客户端链接...${NC}\n"
-    public_ip=$(curl -sS ipv4.icanhazip.com || curl -sS ifconfig.me)
-    # 确定链接的 SNI
-    if [ "$cert_choice" = "1" ]; then
-        link_sni=$self_domain
-        insecure=1
-    else
-        link_sni=${sni:-$public_ip}
-        insecure=0
-    fi
-    current_date=$(date +%Y%m%d)
-    
-    client_link="hysteria2://${password}@${public_ip}:${port}/?SNI=${link_sni}&insecure=${insecure}&allowInsecure=0#Hysteria-${current_date}"
-    printf "\n${CYAN}=================================${NC}\n"
-    printf "${GREEN}客户端连接链接:${NC}\n"
-    printf "%s\n" "${client_link}"
-    printf "${CYAN}=================================${NC}\n\n"
+    # 链接统一在服务重启并检查成功后生成；保存本次 SNI 供菜单复用。
+    link_sni=${link_sni:-${sni:-bing.com}}
+    printf '%s' "$link_sni" > /etc/hysteria/client-sni
+    chmod 600 /etc/hysteria/client-sni
 
     # 确保 systemd 服务文件存在且正确
     printf "${YELLOW}正在检查 systemd 服务文件...${NC}\n"
@@ -281,8 +293,12 @@ EOF
     read restart_choice
     restart_choice=${restart_choice:-Y}
     if [ "$restart_choice" = "y" ] || [ "$restart_choice" = "Y" ]; then
-        systemctl restart hysteria-server
-        printf "${GREEN}服务已重启.${NC}\n"
+        if systemctl restart hysteria-server && systemctl is-active --quiet hysteria-server; then
+            printf "${GREEN}服务已重启并通过运行状态检查。${NC}\n"
+            generate_client_link
+        else
+            printf "${RED}服务重启或检查失败，未生成客户端链接。${NC}\n"
+        fi
     fi
     printf "按回车键返回菜单..."
     read dummy
@@ -310,81 +326,85 @@ view_certificate() {
 
 # 生成客户端链接
 generate_client_link() {
-    local config_file="/etc/hysteria/config.yaml"
-    local cert_file="/etc/hysteria/server.crt"
-    
-    # 检查配置文件是否存在
-    if [ ! -f "$config_file" ]; then
-        printf "${RED}配置文件未找到: $config_file${NC}\n"
-        printf "${YELLOW}请先运行配置向导.${NC}\n"
-        printf "按回车键返回菜单..."
-        read dummy
-        return 1
+    local config_file="/etc/hysteria/config.yaml" cert_file="/etc/hysteria/server.crt"
+    local key_file="/etc/hysteria/server.key" listen_value listen_port password_raw password
+    local public_ip sni fingerprint encoded_password encoded_sni encoded_fingerprint current_date client_link
+    [ -s "$config_file" ] && [ -s "$cert_file" ] && [ -s "$key_file" ] || {
+        printf "${RED}配置、证书或私钥缺失，无法生成链接。${NC}\\n"; return 1;
+    }
+
+    openssl x509 -in "$cert_file" -noout >/dev/null 2>&1 || {
+        printf "${RED}证书无法解析，停止生成链接。${NC}\\n"; return 1;
+    }
+    openssl pkey -in "$key_file" -noout >/dev/null 2>&1 || {
+        printf "${RED}私钥无法解析，停止生成链接。${NC}\\n"; return 1;
+    }
+    local tmp_dir
+    tmp_dir=$(mktemp -d) || return 1
+    chmod 700 "$tmp_dir"
+    if ! openssl x509 -in "$cert_file" -pubkey -noout > "$tmp_dir/cert.pub" 2>/dev/null ||
+       ! openssl pkey -in "$key_file" -pubout > "$tmp_dir/key.pub" 2>/dev/null ||
+       ! cmp -s "$tmp_dir/cert.pub" "$tmp_dir/key.pub"; then
+        rm -rf "$tmp_dir"
+        printf "${RED}证书与私钥不匹配，停止生成链接。${NC}\\n"; return 1
     fi
-    
-    # 检查证书文件是否存在
-    if [ ! -f "$cert_file" ]; then
-        printf "${RED}证书文件未找到: $cert_file${NC}\n"
-        printf "${YELLOW}请先运行配置向导.${NC}\n"
-        printf "按回车键返回菜单..."
-        read dummy
-        return 1
-    fi
-    
-    # 从配置文件中提取信息
-    local listen_port=$(grep "listen:" "$config_file" | awk '{print $2}' | cut -d: -f2)
-    local password=$(grep "password:" "$config_file" | awk '{print $2}')
-    
-    # 获取公网 IP
-    printf "${YELLOW}正在获取公网 IP...${NC}\n"
-    local public_ip=$(curl -sS ipv4.icanhazip.com || curl -sS ifconfig.me)
-    
-    # 确定 SNI 和 insecure 参数
-    local sni=""
-    local insecure=0
-    
-    # 检查是否使用自签名证书
-    if grep -q "self-signed" "$config_file" || ! grep -q "sni:" "$config_file"; then
-        sni=$public_ip
-        insecure=1
+    rm -rf "$tmp_dir"
+
+    fingerprint=$(get_certificate_fingerprint "$cert_file") || {
+        printf "${RED}无法计算证书 SHA256 指纹。${NC}\\n"; return 1;
+    }
+    listen_value=$(sed -n 's/^[[:space:]]*listen:[[:space:]]*//p' "$config_file" | head -n1)
+    listen_port="${listen_value##*:}"
+    [[ "$listen_port" =~ ^[0-9]+$ ]] && [ "$listen_port" -ge 1 ] && [ "$listen_port" -le 65535 ] || {
+        printf "${RED}无法识别有效监听端口。${NC}\\n"; return 1;
+    }
+
+    password_raw=$(sed -n 's/^[[:space:]]*password:[[:space:]]*//p' "$config_file" | head -n1)
+    [ -n "$password_raw" ] || { printf "${RED}无法读取认证密码。${NC}\\n"; return 1; }
+    if [[ "$password_raw" == \"*\" ]]; then
+        password_raw="${password_raw#\\"}"
+        password_raw="${password_raw%\\"}"
+        password=$(printf '%s' "$password_raw" | sed 's/\\\\/\\/g; s/\\"/"/g')
     else
-        sni=$(grep "sni:" "$config_file" | awk '{print $2}')
-        insecure=0
+        password="$password_raw"
     fi
-    
-    # 生成当前日期
-    local current_date=$(date +%Y%m%d)
-    
-    # 生成客户端链接
-    local client_link="hysteria2://${password}@${public_ip}:${listen_port}/?SNI=${sni}&insecure=${insecure}&allowInsecure=0#Hysteria-${current_date}"
-    
-    # 显示链接
-    printf "\n${CYAN}=================================${NC}\n"
-    printf "${GREEN}客户端连接链接:${NC}\n"
-    printf "${CYAN}=================================${NC}\n"
-    printf "\n"
-    printf "${YELLOW}%s${NC}\n" "${client_link}"
-    printf "\n"
-    printf "${CYAN}=================================${NC}\n"
-    printf "\n"
-    
-    # 显示配置信息摘要
-    printf "${GREEN}配置信息摘要:${NC}\n"
-    printf "服务器地址: ${public_ip}:${listen_port}\n"
-    printf "连接密码: ${password}\n"
-    printf "SNI: ${sni}\n"
-    printf "安全模式: ${insecure}\n"
-    printf "\n"
-    
-    # 使用说明
-    printf "${CYAN}使用说明:${NC}\n"
-    printf "${GREEN}✓ 复制上方链接到 Hysteria 2 客户端${NC}\n"
-    printf "${GREEN}✓ 或手动输入配置信息${NC}\n"
-    printf "${YELLOW}⚠️  请妥善保管链接，避免泄露${NC}\n"
-    printf "\n"
-    
+    [ -n "$password" ] || { printf "${RED}认证密码为空。${NC}\\n"; return 1; }
+
+    if [ -s /etc/hysteria/client-sni ]; then
+        sni=$(cat /etc/hysteria/client-sni)
+    elif grep -q '^[[:space:]]*sni:' "$config_file"; then
+        sni=$(sed -n 's/^[[:space:]]*sni:[[:space:]]*//p' "$config_file" | head -n1 | tr -d '"')
+    else
+        sni="bing.com"
+    fi
+    [[ "$sni" =~ ^[A-Za-z0-9.-]+$ ]] || { printf "${RED}SNI 格式无效。${NC}\\n"; return 1; }
+
+    printf "${YELLOW}正在获取公网 IPv4 地址...${NC}\\n"
+    public_ip=$(curl -4 -fsS --max-time 10 https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]')
+    if [[ ! "$public_ip" =~ ^([0-9]{1,3}\\.){3}[0-9]{1,3}$ ]]; then
+        public_ip=$(curl -4 -fsS --max-time 10 https://ifconfig.me/ip 2>/dev/null | tr -d '[:space:]')
+    fi
+    [[ "$public_ip" =~ ^([0-9]{1,3}\\.){3}[0-9]{1,3}$ ]] || {
+        printf "${RED}无法获取有效公网 IPv4 地址。${NC}\\n"; return 1;
+    }
+
+    encoded_password=$(uri_encode "$password")
+    encoded_sni=$(uri_encode "$sni")
+    encoded_fingerprint=$(uri_encode "$fingerprint")
+    current_date=$(date +%Y%m%d)
+    client_link="hysteria2://${encoded_password}@${public_ip}:${listen_port}?sni=${encoded_sni}&insecure=0&allowInsecure=0&pinSHA256=${encoded_fingerprint}#Hysteria-${current_date}"
+
+    systemctl is-active --quiet hysteria-server || {
+        printf "${RED}服务未处于 active 状态，禁止输出客户端链接。${NC}\\n"; return 1;
+    }
+
+    printf "\\n${CYAN}=================================${NC}\\n"
+    printf "${GREEN}客户端连接链接:${NC}\\n%s\\n" "$client_link"
+    printf "${CYAN}=================================${NC}\\n"
+    printf "服务器地址: %s:%s\\nSNI: %s\\n证书 SHA256: %s\\n" "$public_ip" "$listen_port" "$sni" "$fingerprint"
+    printf "${YELLOW}链接包含认证密码，请妥善保管。${NC}\\n"
     printf "按回车键返回菜单..."
-    read dummy
+    read -r dummy
 }
 
 # 配置防火墙

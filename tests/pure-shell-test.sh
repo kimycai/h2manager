@@ -73,8 +73,7 @@ printf 'ufw|53\n' > "$H2MP_FIREWALL_STATE"
 chmod 600 "$H2MP_FIREWALL_STATE"
 record_firewall_rule 'firewalld|public|443'
 assert_eq '防火墙所有权记录保留旧条目并追加新条目' \
-    
-ufw|53\nfirewalld|public|443' "$(cat "$H2MP_FIREWALL_STATE")"
+    "$(printf 'ufw|53\\nfirewalld|public|443')" "$(cat "$H2MP_FIREWALL_STATE")"
 [[ "$(stat -c '%a' "$H2MP_FIREWALL_STATE")" == 600 ]] || {
     echo '[失败] 防火墙所有权记录权限不是 600' >&2
     exit 1

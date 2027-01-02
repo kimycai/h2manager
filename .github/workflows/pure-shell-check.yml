@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'h2manager-pure.sh'
+      - 'hysteria-deploy.sh'
       - 'tests/pure-shell-test.sh'
       - '.github/workflows/pure-shell-check.yml'
 

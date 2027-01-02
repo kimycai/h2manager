@@ -409,22 +409,17 @@ generate_client_link() {
 
 # 配置防火墙：仅为 Hysteria UDP 监听端口添加放行规则，不修改既有策略
 configure_firewall() {
-    printf "\${CYAN}=================================\${NC}\\n"
-    printf "\${CYAN}       防火墙配置工具           \${NC}\\n"
-    printf "\${CYAN}=================================\${NC}\\n"
+    printf "${CYAN}=================================${NC}\n"
+    printf "${CYAN}       防火墙配置工具           ${NC}\n"
+    printf "${CYAN}=================================${NC}\n"
 
     if [ "$EUID" -ne 0 ]; then
-        printf "\${RED}需要 root 权限，请使用 sudo 运行。\${NC}\\n"
+        printf "${RED}需要 root 权限，请使用 sudo 运行。${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 1
     fi
-    if ! command -v iptables >/dev/null 2>&1; then
-        printf "\${RED}未找到 iptables，未修改任何防火墙规则。\${NC}\\n"
-        read -r -p "按回车键返回菜单..."
-        return 1
-    fi
-    if ! iptables -S INPUT >/dev/null 2>&1; then
-        printf "\${RED}无法读取 IPv4 INPUT 链，未执行修改。\${NC}\\n"
+    if ! command -v iptables >/dev/null 2>&1 || ! iptables -S INPUT >/dev/null 2>&1; then
+        printf "${RED}无法使用 iptables 或读取 INPUT 链，未修改防火墙。${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 1
     fi
@@ -432,77 +427,71 @@ configure_firewall() {
     local config_file="/etc/hysteria/config.yaml"
     local listen_value port reject_line
     if [ ! -r "$config_file" ]; then
-        printf "\${RED}找不到 Hysteria 配置文件：%s\${NC}\\n" "$config_file"
+        printf "${RED}找不到 Hysteria 配置文件：%s${NC}\n" "$config_file"
         read -r -p "按回车键返回菜单..."
         return 1
     fi
     listen_value=$(sed -n 's/^[[:space:]]*listen:[[:space:]]*//p' "$config_file" | head -n1)
-    port="\${listen_value##*:}"
+    port="${listen_value##*:}"
     if [[ ! "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
-        printf "\${RED}无法从配置中识别有效监听端口，未修改防火墙。\${NC}\\n"
+        printf "${RED}无法识别有效监听端口，未修改防火墙。${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 1
     fi
 
-    printf "\${GREEN}当前 INPUT 链策略与规则（只读）：\${NC}\\n"
+    printf "${GREEN}当前 INPUT 链规则（只读）：${NC}\n"
     iptables -L INPUT -n -v --line-numbers
-    printf "\\n仅检查/添加 UDP %s 放行规则；不会清空规则，也不会修改任何默认策略。\\n" "$port"
-    printf "是否继续？[y/N]: "
-    read -r confirm
+    printf "\n仅检查/添加 Hysteria 所需的 UDP %s 放行规则；不会清空规则，也不会修改默认策略。\n" "$port"
+    read -r -p "是否继续？[y/N]: " confirm
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-        printf "\${YELLOW}操作已取消，现有规则保持不变。\${NC}\\n"
+        printf "${YELLOW}操作已取消，现有规则保持不变。${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 0
     fi
 
     if iptables -C INPUT -p udp --dport "$port" -j ACCEPT >/dev/null 2>&1; then
-        printf "\${GREEN}UDP %s 放行规则已存在，无需重复添加。\${NC}\\n" "$port"
+        printf "${GREEN}UDP %s 放行规则已存在，无需重复添加。${NC}\n" "$port"
     else
         reject_line=$(iptables -L INPUT -n --line-numbers | awk '$2 == "REJECT" {print $1; exit}')
         if [ -n "$reject_line" ]; then
-            if ! iptables -I INPUT "$reject_line" -p udp --dport "$port" -j ACCEPT; then
-                printf "\${RED}添加规则失败；未清空或重置任何现有规则。\${NC}\\n"
+            iptables -I INPUT "$reject_line" -p udp --dport "$port" -j ACCEPT || {
+                printf "${RED}添加规则失败；未清空或重置任何现有规则。${NC}\n"
                 read -r -p "按回车键返回菜单..."
                 return 1
-            fi
+            }
         else
-            if ! iptables -A INPUT -p udp --dport "$port" -j ACCEPT; then
-                printf "\${RED}添加规则失败；未清空或重置任何现有规则。\${NC}\\n"
+            iptables -A INPUT -p udp --dport "$port" -j ACCEPT || {
+                printf "${RED}添加规则失败；未清空或重置任何现有规则。${NC}\n"
                 read -r -p "按回车键返回菜单..."
                 return 1
-            fi
+            }
         fi
-        printf "\${GREEN}已添加 UDP %s 放行规则。\${NC}\\n" "$port"
+        printf "${GREEN}已添加 UDP %s 放行规则。${NC}\n" "$port"
     fi
 
-    if iptables -C INPUT -p udp --dport "$port" -j ACCEPT >/dev/null 2>&1; then
-        printf "\${GREEN}验证通过：UDP %s 放行规则已生效。\${NC}\\n" "$port"
-    else
-        printf "\${RED}验证失败：未检测到 UDP %s 放行规则。\${NC}\\n" "$port"
+    iptables -C INPUT -p udp --dport "$port" -j ACCEPT >/dev/null 2>&1 || {
+        printf "${RED}验证失败：未检测到 UDP %s 放行规则。${NC}\n" "$port"
         read -r -p "按回车键返回菜单..."
         return 1
-    fi
+    }
+    printf "${GREEN}验证通过：UDP %s 放行规则已生效。${NC}\n" "$port"
 
     if command -v netfilter-persistent >/dev/null 2>&1; then
         if netfilter-persistent save; then
-            printf "\${GREEN}防火墙规则已通过 netfilter-persistent 保存。\${NC}\\n"
+            printf "${GREEN}防火墙规则已通过 netfilter-persistent 保存。${NC}\n"
         else
-            printf "\${YELLOW}规则已在当前运行期间生效，但持久化保存失败。\${NC}\\n"
+            printf "${YELLOW}规则当前已生效，但持久化保存失败。${NC}\n"
         fi
     else
-        printf "\${YELLOW}当前未检测到 netfilter-persistent。规则已在当前运行期间生效，重启后是否保留取决于系统现有持久化机制。\${NC}\\n"
-        printf "未自动安装软件，也未覆盖任何规则文件。\\n"
+        printf "${YELLOW}未检测到 netfilter-persistent；规则当前生效，重启后是否保留取决于系统现有持久化机制。${NC}\n"
+        printf "未自动安装软件，也未覆盖任何规则文件。\n"
     fi
 
-    printf "\\n\${GREEN}最终 INPUT 规则：\${NC}\\n"
+    printf "\n${GREEN}最终 INPUT 规则：${NC}\n"
     iptables -L INPUT -n -v --line-numbers
     read -r -p "按回车键返回菜单..."
 }
 
-
-while true; do
-    show_menu
-done
 while true; do
     show_menu
 done

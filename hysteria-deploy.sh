@@ -503,3 +503,6 @@ configure_firewall() {
 while true; do
     show_menu
 done
+while true; do
+    show_menu
+done

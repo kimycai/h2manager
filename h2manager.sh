@@ -348,6 +348,100 @@ show_hysteria_status() {
     fi
 }
 
+service_autostart_status() {
+    local state
+    if ! systemctl cat "$HY2_SERVICE" >/dev/null 2>&1; then
+        error "未找到官方服务单元：$HY2_SERVICE"
+        return 1
+    fi
+    state="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
+    printf 'Hysteria 服务：%s\\n' "$HY2_SERVICE"
+    case "$state" in
+        enabled) success '开机自启动：已启用（enabled）' ;;
+        disabled) warn '开机自启动：未启用（disabled）' ;;
+        static) warn '开机自启动：static（服务单元未配置为可独立 enable）' ;;
+        masked) error '开机自启动：masked（服务单元已屏蔽，不能直接启用）' ;;
+        *) warn "开机自启动状态：${state:-未知}" ;;
+    esac
+    return 0
+}
+
+service_autostart_enable() {
+    if ! systemctl cat "$HY2_SERVICE" >/dev/null 2>&1; then
+        error "未找到官方服务单元：$HY2_SERVICE"
+        return 1
+    fi
+    if ! check_hysteria_installed; then
+        error '未检测到 Hysteria 可执行文件，不能启用开机自启动。'
+        return 1
+    fi
+    if ! check_hysteria_config; then
+        error "配置文件不存在或为空：$HY2_CONFIG_FILE；请先完成配置。"
+        return 1
+    fi
+    local state
+    state="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
+    if [[ "$state" == enabled ]]; then
+        success 'Hysteria 开机自启动已经启用，无需重复操作。'
+        return 0
+    fi
+    if [[ "$state" == masked ]]; then
+        error '服务当前为 masked 状态。为避免擅自解除屏蔽，请先检查 systemd 配置。'
+        return 1
+    fi
+    if systemctl enable "$HY2_SERVICE" && systemctl is-enabled --quiet "$HY2_SERVICE"; then
+        success '已启用 Hysteria 开机自启动。'
+        info '此操作只设置开机启动，不会立即启动或重启当前服务。'
+    else
+        error '启用开机自启动失败，请检查 systemctl 输出和服务单元。'
+        return 1
+    fi
+}
+
+service_autostart_disable() {
+    if ! systemctl cat "$HY2_SERVICE" >/dev/null 2>&1; then
+        error "未找到官方服务单元：$HY2_SERVICE"
+        return 1
+    fi
+    local state
+    state="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
+    if [[ "$state" == disabled ]]; then
+        info 'Hysteria 开机自启动已经关闭，无需重复操作。'
+        return 0
+    fi
+    if ! confirm '确定关闭 Hysteria 开机自启动吗？'; then
+        info '已取消。'
+        return 0
+    fi
+    if systemctl disable "$HY2_SERVICE" && [[ "$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)" == disabled ]]; then
+        success '已关闭 Hysteria 开机自启动。'
+        info '当前运行中的服务不会因此停止。'
+    else
+        error '关闭开机自启动失败，请检查 systemctl 输出。'
+        return 1
+    fi
+}
+
+service_autostart_menu() {
+    while true; do
+        echo
+        echo '========== Hysteria 开机自启动管理 =========='
+        service_autostart_status || true
+        echo
+        echo '1. 启用开机自启动'
+        echo '2. 关闭开机自启动'
+        echo '0. 返回'
+        local choice
+        read -r -p '请选择：' choice || return 0
+        case "$choice" in
+            1) service_autostart_enable || warn '启用操作未完成；管理器保持运行。'; pause ;;
+            2) service_autostart_disable || warn '关闭操作未完成；管理器保持运行。'; pause ;;
+            0) return 0 ;;
+            *) warn '无效选项。' ;;
+        esac
+    done
+}
+
 show_hysteria_logs() {
     if ! systemctl cat "$HY2_SERVICE" >/dev/null 2>&1; then
         error "未找到服务：$HY2_SERVICE"
@@ -1916,6 +2010,7 @@ main() {
         echo "11. 配置管理"
         echo "12. 防火墙管理"
         echo "13. 综合诊断（只读检查）"
+        echo "14. Hysteria 开机自启动管理"
         printf '%s\n' "0. 退出"
         printf '%s' "请选择："
         local choice
@@ -1934,6 +2029,7 @@ main() {
             11) config_manager_menu ;;
             12) firewall_manager_menu ;;
             13) system_diagnose; pause ;;
+            14) service_autostart_menu ;;
             0) return 0 ;;
             *) warn "无效选项"; pause ;;
         esac

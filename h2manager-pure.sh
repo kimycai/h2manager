@@ -382,22 +382,25 @@ capture_previous_service_state() {
     enabled_state="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
 
     case "$enabled_state" in
-        enabled|enabled-runtime|disabled|static|indirect) ;;
+        enabled|enabled-runtime|disabled) ;;
         masked|masked-runtime)
             error "服务单元当前状态为 $enabled_state，拒绝在部署时擅自解除屏蔽。"
             return 1
             ;;
         *)
-            error "无法安全保存服务自启动状态（$enabled_state），拒绝继续部署。"
+            error "服务自启动状态为 $enabled_state，当前版本无法安全恢复该状态，拒绝继续部署。"
             return 1
             ;;
     esac
 
-    if [[ "$active_state" == active ]]; then
-        PREVIOUS_SERVICE_ACTIVE=1
-    else
-        PREVIOUS_SERVICE_ACTIVE=0
-    fi
+    case "$active_state" in
+        active) PREVIOUS_SERVICE_ACTIVE=1 ;;
+        inactive|failed) PREVIOUS_SERVICE_ACTIVE=0 ;;
+        *)
+            error "服务运行状态为 $active_state，可能正在切换状态，拒绝继续部署。"
+            return 1
+            ;;
+    esac
     PREVIOUS_SERVICE_ENABLED="$enabled_state"
     SERVICE_STATE_CAPTURED=1
 }
@@ -415,7 +418,7 @@ restore_previous_service_state() {
             systemctl disable "$HY2_SERVICE" >/dev/null 2>&1 || failed=1
             systemctl enable --runtime "$HY2_SERVICE" >/dev/null 2>&1 || failed=1
             ;;
-        disabled|static|indirect)
+        disabled)
             systemctl disable "$HY2_SERVICE" >/dev/null 2>&1 || failed=1
             ;;
         *)
@@ -772,7 +775,7 @@ show_deployment_result() {
 
 one_click_deploy() {
     local listen port san_ip password host name stage fingerprint
-    local firewall_rc=0 was_active=0 was_enabled='unknown'
+    local firewall_rc=0
 
     environment_preflight || return 1
 

@@ -287,30 +287,40 @@ uninstall_hysteria() {
         return 1
     fi
 
-    local installer
-    installer="$(mktemp)"
-    info '正在下载官方卸载脚本……'
-    if ! curl -fsSL "$HY2_INSTALL_URL" -o "$installer"; then
-        rm -f "$installer"
-        error '下载官方卸载脚本失败。'
-        return 1
-    fi
-    if [[ ! -s "$installer" ]]; then
-        rm -f "$installer"
-        error '官方卸载脚本为空，已中止执行。'
-        return 1
+    local installer need_official=0
+    if check_hysteria_installed \
+        || systemctl cat "$HY2_SERVICE" >/dev/null 2>&1 \
+        || systemctl cat 'hysteria-server@.service' >/dev/null 2>&1; then
+        need_official=1
     fi
 
-    if ! bash "$installer" --remove; then
-        rm -f "$installer"
-        error '官方卸载器执行失败，请检查上方输出。'
-        return 1
-    fi
-    rm -f "$installer"
+    if (( need_official )); then
+        installer="$(mktemp)" || { error '无法创建临时卸载脚本文件。'; return 1; }
+        info '正在下载官方卸载脚本……'
+        if ! curl -fsSL "$HY2_INSTALL_URL" -o "$installer"; then
+            rm -f "$installer"
+            error '下载官方卸载脚本失败。'
+            return 1
+        fi
+        if [[ ! -s "$installer" ]]; then
+            rm -f "$installer"
+            error '官方卸载脚本为空，已中止执行。'
+            return 1
+        fi
 
-    if check_hysteria_installed; then
-        error '卸载器执行结束，但 Hysteria 二进制仍然存在，请检查系统。'
-        return 1
+        if ! bash "$installer" --remove; then
+            rm -f "$installer"
+            error '官方卸载器执行失败，请检查上方输出。'
+            return 1
+        fi
+        rm -f "$installer"
+
+        if check_hysteria_installed; then
+            error '卸载器执行结束，但 Hysteria 二进制仍然存在，请检查系统。'
+            return 1
+        fi
+    else
+        info '未发现 Hysteria 二进制或官方 systemd 单元，跳过官方卸载器，继续检查并清理上次卸载遗留。'
     fi
 
     if ! cleanup_hysteria_systemd_residuals; then

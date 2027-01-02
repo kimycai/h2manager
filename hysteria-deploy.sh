@@ -30,6 +30,7 @@ show_menu() {
     printf "8. 查看证书\n"
     printf "9. 生成客户端链接\n"
     printf "10. 配置防火墙\n"
+    printf "11. 保存防火墙规则（netfilter-persistent）\n"
     printf "0. 退出\n"
     printf "${CYAN}=================================${NC}\n"
     printf "请输入选择: "
@@ -45,6 +46,7 @@ show_menu() {
         8) view_certificate ;;
         9) generate_client_link ;;
         10) configure_firewall ;;
+        11) save_firewall_rules ;;
         0) exit 0 ;;
         *) printf "${RED}无效选项${NC}\n"; sleep 1 ;;
     esac
@@ -407,6 +409,52 @@ generate_client_link() {
     read -r dummy
 }
 
+# 手动保存当前整套防火墙规则；添加 Hysteria 规则时不自动执行
+save_firewall_rules() {
+    printf "${CYAN}=================================${NC}\\n"
+    printf "${CYAN}       防火墙规则持久化          ${NC}\\n"
+    printf "${CYAN}=================================${NC}\\n"
+
+    if [ "$EUID" -ne 0 ]; then
+        printf "${RED}需要 root 权限。${NC}\\n"
+        read -r -p "按回车键返回菜单..."
+        return 1
+    fi
+    if ! command -v netfilter-persistent >/dev/null 2>&1; then
+        printf "${YELLOW}未安装 netfilter-persistent，无法执行保存。${NC}\\n"
+        printf "此菜单不会自动安装软件，也不会修改现有防火墙规则。\\n"
+        read -r -p "按回车键返回菜单..."
+        return 1
+    fi
+    if ! command -v iptables-save >/dev/null 2>&1 || ! iptables-save >/dev/null 2>&1; then
+        printf "${RED}无法读取当前 iptables 规则，取消保存。${NC}\\n"
+        read -r -p "按回车键返回菜单..."
+        return 1
+    fi
+
+    printf "${YELLOW}注意：此操作会保存当前整套防火墙规则，而不只是 Hysteria 的 UDP 端口规则。\\n"
+    printf "INPUT、OUTPUT、FORWARD 等链及其规则都可能被写入持久化配置。\\n"
+    printf "如果当前规则不完整或不正确，重启后可能恢复不合适的规则。\\n${NC}\\n"
+    printf "${CYAN}当前 IPv4 防火墙规则（只读预览）：${NC}\\n"
+    iptables-save
+    printf "\\n确认当前整套规则适合持久化后，才继续保存。\\n"
+    read -r -p "确定保存当前整套防火墙规则？[y/N]: " confirm
+    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+        printf "${YELLOW}已取消，未执行保存。${NC}\\n"
+        read -r -p "按回车键返回菜单..."
+        return 0
+    fi
+
+    if netfilter-persistent save; then
+        printf "${GREEN}当前整套防火墙规则已提交给 netfilter-persistent 保存。${NC}\\n"
+    else
+        printf "${RED}防火墙规则持久化保存失败，请检查系统日志和持久化配置。${NC}\\n"
+        read -r -p "按回车键返回菜单..."
+        return 1
+    fi
+    read -r -p "按回车键返回菜单..."
+}
+
 # 配置防火墙：仅为 Hysteria UDP 监听端口添加放行规则，不修改既有策略
 configure_firewall() {
     printf "${CYAN}=================================${NC}\n"
@@ -476,12 +524,6 @@ configure_firewall() {
     }
     printf "${GREEN}验证通过：UDP %s 放行规则已生效。${NC}\n" "$port"
 
-    if command -v netfilter-persistent >/dev/null 2>&1; then
-        if netfilter-persistent save; then
-            printf "${GREEN}防火墙规则已通过 netfilter-persistent 保存。${NC}\n"
-        else
-            printf "${YELLOW}规则当前已生效，但持久化保存失败。${NC}\n"
-        fi
     else
         printf "${YELLOW}未检测到 netfilter-persistent；规则当前生效，重启后是否保留取决于系统现有持久化机制。${NC}\n"
         printf "未自动安装软件，也未覆盖任何规则文件。\n"

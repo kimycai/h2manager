@@ -27,6 +27,7 @@ assert_eq() {
 }
 
 assert_ok '有效端口 443' validate_port 443
+assert_ok '最大有效端口 65535' validate_port 65535
 if validate_port 0; then echo '[失败] 端口 0 不应通过' >&2; exit 1; fi
 if validate_port 65536; then echo '[失败] 端口 65536 不应通过' >&2; exit 1; fi
 assert_ok '默认监听地址' validate_listen_address ':443'
@@ -40,6 +41,7 @@ assert_ok '域名连接地址' validate_server_host 'node.example.com'
 assert_ok 'IPv6 连接地址' validate_server_host '2001:db8::10'
 if validate_server_host 'bad host.example'; then echo '[失败] 含空格主机名不应通过' >&2; exit 1; fi
 assert_eq 'YAML 单引号转义' "'abc''def'" "$(yaml_quote_single "abc'def")"
+assert_eq '空 YAML 字符串转义' "''" "$(yaml_quote_single '')"
 assert_eq 'URI 百分号编码' 'A%20b%40c%3A' "$(percent_encode 'A b@c:')"
 password="$(generate_random_password)"
 [[ "$password" =~ ^[A-Za-z0-9]{16}$ ]] || { echo '[失败] 随机密码格式不正确' >&2; exit 1; }

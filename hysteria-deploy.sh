@@ -65,6 +65,13 @@ else
     URI_HOST="$SERVER_HOST"
 fi
 
+SNI="${SNI:-bing.com}"
+if [[ -t 0 ]]; then
+    read -r -p "请输入 TLS SNI（默认：bing.com）：" INPUT_SNI
+    SNI="${INPUT_SNI:-$SNI}"
+fi
+[[ "$SNI" =~ ^[A-Za-z0-9.-]+$ && "$SNI" != .* && "$SNI" != *. ]] || die 'SNI 格式无效，请输入域名。'
+
 # Back up any pre-existing configuration before the official installer
 # has a chance to create or replace its example config.
 if [[ -e "$CONFIG_DIR" || -L "$CONFIG_DIR" ]]; then
@@ -149,4 +156,5 @@ ENCODED_FINGERPRINT="${FINGERPRINT//:/%3A}"
 printf '\n'
 log '成功' 'Hysteria 2 已安装并启动。'
 log '提示' "请确认云服务器安全组/Oracle Cloud VCN 或 NSG 已允许 UDP $PORT 入站。"
-printf '%s\n' "hysteria2://${PASSWORD}@${URI_HOST}:${PORT}/?insecure=1&pinSHA256=${ENCODED_FINGERPRINT}#Hysteria2"
+NODE_NAME="Hysteria2-$(date +%F)"
+printf '%s\\n' "hysteria2://${PASSWORD}@${URI_HOST}:${PORT}/?sni=${SNI}&insecure=1&pinSHA256=${ENCODED_FINGERPRINT}#${NODE_NAME}"

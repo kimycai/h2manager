@@ -1874,19 +1874,19 @@ config_manager_menu() {
         local choice
         read -r -p '请选择：' choice || return 0
         case "$choice" in
-            1) config_validate; pause ;;
-            2) config_show_summary; pause ;;
-            3) config_create_wizard; pause ;;
-            4) config_edit_existing listen; pause ;;
-            5) config_edit_existing password; pause ;;
-            6) config_edit_existing cert; pause ;;
-            7) config_edit_existing key; pause ;;
-            8) config_backup_list; pause ;;
-            9) config_backup_restore; pause ;;
-            10) config_export; pause ;;
-            11) config_backup_cleanup; pause ;;
-            12) tls_manager_menu ;;
-            13) client_link_generate; pause ;;
+            1) config_validate || warn '配置验证未通过；管理器保持运行，请根据上方信息处理。'; pause ;;
+            2) config_show_summary || warn '查看配置摘要失败；管理器保持运行。'; pause ;;
+            3) config_create_wizard || warn '初始配置向导未完成；管理器保持运行。'; pause ;;
+            4) config_edit_existing listen || warn '监听地址/端口修改失败；管理器保持运行。'; pause ;;
+            5) config_edit_existing password || warn '认证密码修改失败；管理器保持运行。'; pause ;;
+            6) config_edit_existing cert || warn 'TLS 证书路径修改失败；管理器保持运行。'; pause ;;
+            7) config_edit_existing key || warn 'TLS 私钥路径修改失败；管理器保持运行。'; pause ;;
+            8) config_backup_list || warn '读取配置备份列表失败；管理器保持运行。'; pause ;;
+            9) config_backup_restore || warn '配置恢复未完成；管理器保持运行。'; pause ;;
+            10) config_export || warn '配置导出失败；管理器保持运行。'; pause ;;
+            11) config_backup_cleanup || warn '配置备份管理操作未完成；管理器保持运行。'; pause ;;
+            12) tls_manager_menu || warn 'TLS 管理操作未完成；管理器保持运行。' ;;
+            13) client_link_generate || warn '客户端连接链接生成失败；管理器保持运行。'; pause ;;
             0) return 0 ;;
             *) warn '无效选项。' ;;
         esac

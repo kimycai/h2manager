@@ -126,8 +126,12 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: 
     ufw allow "$PORT/udp" comment 'Hysteria 2' >/dev/null
 fi
 
-log '信息' '启用并启动 Hysteria 服务……'
-systemctl enable --now "$SERVICE"
+log '信息' '启用并重启 Hysteria 服务以加载新配置……'
+# The official installer may already have started the service with its sample
+# config. "enable --now" would leave an active service untouched, so restart
+# explicitly after installing our generated config and certificate.
+systemctl enable "$SERVICE"
+systemctl restart "$SERVICE"
 systemctl is-active --quiet "$SERVICE" || die 'Hysteria 服务未能进入 active 状态。'
 
 FINGERPRINT="$(openssl x509 -in "$CERT_FILE" -noout -fingerprint -sha256 | sed 's/^[^=]*=//')"

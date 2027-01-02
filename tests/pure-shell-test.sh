@@ -138,6 +138,21 @@ rollback_deployment_targets "$test_preserve_stage" "$test_preserve_dir"
 assert_eq '回滚保留非管理器创建的辅助文件' 'installer auxiliary file' "$(cat "$test_preserve_dir/installer-note")"
 printf '[通过] 回滚不递归删除非管理器文件\n'
 
+# Refuse to follow a replaced config-directory symlink during rollback.
+test_link_target="$tmp_dir/external-target"
+test_link_stage="$tmp_dir/link-stage"
+install -d -m 700 "$test_link_stage" "$test_link_target"
+snapshot_deployment_targets "$test_link_stage" "$tmp_dir/config-link"
+printf 'external sentinel\n' > "$test_link_target/config.yaml"
+ln -s "$test_link_target" "$tmp_dir/config-link"
+if rollback_deployment_targets "$test_link_stage" "$tmp_dir/config-link"; then
+    echo '[失败] 回滚不应跟随被替换为符号链接的配置目录' >&2
+    exit 1
+fi
+assert_eq '回滚拒绝跟随目录符号链接' 'external sentinel' "$(cat "$test_link_target/config.yaml")"
+rm -f -- "$tmp_dir/config-link"
+printf '[通过] 回滚拒绝目录符号链接并保护外部目标\n'
+
 # Mock systemctl to verify rollback restores the original active and
 # enablement states without touching the host service manager.
 SYSTEMCTL_TEST_ACTIVE='inactive'

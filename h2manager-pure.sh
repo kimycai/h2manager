@@ -210,47 +210,103 @@ backup_hysteria_directory() {
     fi
 }
 
-download_and_install_hysteria() {
-    local installer
-    installer="$(mktemp)" || return 1
-    info '正在下载 Hysteria 官方安装脚本……'
-    if ! curl -fsSL --connect-timeout 15 --retry 2 "$HY2_INSTALL_URL" -o "$installer"; then
-        rm -f -- "$installer"
-        error '下载官方安装脚本失败。'
-        return 1
+# Return codes: 0 = both components exist, 2 = neither exists, 1 = partial state.
+validate_hysteria_component_state() {
+    local binary_present="$1" service_present="$2"
+    case "$binary_present:$service_present" in
+        1:1)
+            return 0
+            ;;
+        0:0)
+            return 2
+            ;;
+        1:0|0:1)
+            error '检测到 Hysteria 二进制与官方 systemd 服务单元不完整，拒绝自动修复或覆盖。'
+            error '请先人工核对官方安装状态；管理器不会擅自删除二进制、服务单元或配置。'
+            return 1
+            ;;
+        *)
+            error 'Hysteria 安装状态检测结果无效。'
+            return 1
+            ;;
+    esac
+}
+
+report_hysteria_installer_state() {
+    local binary_present=0 service_present=0
+    [[ -x "$HY2_BINARY" ]] && binary_present=1
+    systemctl cat "$HY2_SERVICE" >/dev/null 2>&1 && service_present=1
+    warn "安装器结束后的状态：二进制=$([[ "$binary_present" == 1 ]] && printf '存在' || printf '缺失')；服务单元=$([[ "$service_present" == 1 ]] && printf '存在' || printf '缺失')。"
+    if [[ -e "$HY2_CONFIG_DIR" ]]; then
+        warn "配置目录当前存在：$HY2_CONFIG_DIR；请勿在未核对备份前手动覆盖或删除。"
     fi
-    if [[ ! -s "$installer" ]] || ! grep -q 'hysteria' "$installer"; then
-        rm -f -- "$installer"
-        error '下载内容为空或未通过基本内容检查。'
-        return 1
-    fi
-    if ! bash -n "$installer"; then
-        rm -f -- "$installer"
-        error '官方安装脚本语法检查失败。'
-        return 1
-    fi
-    if ! bash "$installer"; then
-        rm -f -- "$installer"
-        error '官方安装器执行失败，请检查上方输出。'
-        return 1
-    fi
-    rm -f -- "$installer"
+    warn "管理器不会自动删除或回滚官方安装器创建的组件；如安装中断，请先检查官方安装状态。"
+}
+
+verify_hysteria_installation() {
     [[ -x "$HY2_BINARY" ]] || {
         error "官方安装器执行结束，但未发现可执行文件：$HY2_BINARY"
+        return 1
+    }
+    "$HY2_BINARY" version >/dev/null 2>&1 || {
+        error 'Hysteria 二进制存在，但 version 命令执行失败，安装结果不可信。'
         return 1
     }
     systemctl cat "$HY2_SERVICE" >/dev/null 2>&1 || {
         error "官方安装器执行结束，但未发现服务单元：$HY2_SERVICE"
         return 1
     }
-    success 'Hysteria 官方安装完成。'
+    get_service_identity >/dev/null || {
+        error '官方服务单元存在，但服务运行用户无法确认。'
+        return 1
+    }
+}
+
+download_and_install_hysteria() {
+    local installer
+    installer="$(mktemp)" || return 1
+    info '正在下载 Hysteria 官方安装脚本……'
+    if ! curl -fsSL --connect-timeout 15 --retry 2 "$HY2_INSTALL_URL" -o "$installer"; then
+        rm -f -- "$installer"
+        error '下载官方安装脚本失败；未执行安装器。'
+        return 1
+    fi
+    if [[ ! -s "$installer" ]] || ! grep -q 'hysteria' "$installer"; then
+        rm -f -- "$installer"
+        error '下载内容为空或未通过基本内容检查；未执行安装器。'
+        return 1
+    fi
+    if ! bash -n "$installer"; then
+        rm -f -- "$installer"
+        error '官方安装脚本语法检查失败；未执行安装器。'
+        return 1
+    fi
+    if ! bash "$installer"; then
+        rm -f -- "$installer"
+        error '官方安装器执行失败或被中断。'
+        report_hysteria_installer_state
+        return 1
+    fi
+    rm -f -- "$installer"
+    if ! verify_hysteria_installation; then
+        report_hysteria_installer_state
+        return 1
+    fi
+    success 'Hysteria 官方安装完成，二进制、版本命令、服务单元及服务用户检查通过。'
 }
 
 ensure_hysteria_installed() {
-    if [[ -x "$HY2_BINARY" ]] && systemctl cat "$HY2_SERVICE" >/dev/null 2>&1; then
+    local binary_present=0 service_present=0 state_rc
+    [[ -x "$HY2_BINARY" ]] && binary_present=1
+    systemctl cat "$HY2_SERVICE" >/dev/null 2>&1 && service_present=1
+
+    if validate_hysteria_component_state "$binary_present" "$service_present"; then
         info '检测到 Hysteria 二进制和官方服务单元，跳过安装及升级。'
         return 0
+    else
+        state_rc=$?
     fi
+    (( state_rc == 2 )) || return 1
     download_and_install_hysteria
 }
 

@@ -546,8 +546,8 @@ snapshot_deployment_targets() {
     fi
 
     for i in 0 1 2; do
-        target="\${targets[$i]}"
-        name="\${names[$i]}"
+        target="${targets[$i]}"
+        name="${names[$i]}"
         if [[ -L "$target" || ( -e "$target" && ! -f "$target" ) ]]; then
             error "目标路径不是普通文件或是符号链接，拒绝覆盖：$target"
             return 1

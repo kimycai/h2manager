@@ -405,10 +405,19 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 snapshot_deployment_targets() {
-    local stage="$1" target name i
-    local -a targets=("$HY2_TLS_CERT" "$HY2_TLS_KEY" "$HY2_CONFIG_FILE")
+    local stage="$1" target_dir="${2:-$HY2_CONFIG_DIR}" target name i
+    local directory_metadata
+    local -a targets=("$target_dir/server.crt" "$target_dir/server.key" "$target_dir/config.yaml")
     local -a names=(server.crt server.key config.yaml)
+
+    [[ -d "$target_dir" && ! -L "$target_dir" ]] || {
+        error "配置目录不存在或不是安全的普通目录：$target_dir"
+        return 1
+    }
     install -d -m 700 "$stage/rollback" || return 1
+    directory_metadata="$(stat -c '%u:%g:%a' -- "$target_dir")" || return 1
+    printf '%s\\n' "$directory_metadata" > "$stage/rollback/.directory-metadata" || return 1
+
     for i in 0 1 2; do
         target="${targets[$i]}"
         name="${names[$i]}"
@@ -426,9 +435,11 @@ snapshot_deployment_targets() {
 }
 
 rollback_deployment_targets() {
-    local stage="$1" target name failed=0 i
-    local -a targets=("$HY2_TLS_CERT" "$HY2_TLS_KEY" "$HY2_CONFIG_FILE")
+    local stage="$1" target_dir="${2:-$HY2_CONFIG_DIR}" target name failed=0 i
+    local directory_uid directory_gid directory_mode
+    local -a targets=("$target_dir/server.crt" "$target_dir/server.key" "$target_dir/config.yaml")
     local -a names=(server.crt server.key config.yaml)
+
     for i in 0 1 2; do
         target="${targets[$i]}"
         name="${names[$i]}"
@@ -442,12 +453,28 @@ rollback_deployment_targets() {
             failed=1
         fi
     done
+
+    if [[ -f "$stage/rollback/.directory-metadata" && ! -L "$stage/rollback/.directory-metadata" ]]; then
+        IFS=: read -r directory_uid directory_gid directory_mode < "$stage/rollback/.directory-metadata" || failed=1
+        if [[ "$directory_uid" =~ ^[0-9]+$ && "$directory_gid" =~ ^[0-9]+$ &&
+              "$directory_mode" =~ ^[0-7]{3,4}$ && -d "$target_dir" && ! -L "$target_dir" ]]; then
+            chown "$directory_uid:$directory_gid" "$target_dir" || failed=1
+            chmod "$directory_mode" "$target_dir" || failed=1
+        else
+            error "配置目录元数据快照无效，无法安全恢复：$target_dir"
+            failed=1
+        fi
+    else
+        error "配置目录元数据快照缺失，无法安全恢复：$target_dir"
+        failed=1
+    fi
+
     if (( failed )); then
-        error "文件回滚未能完整完成。请从部署前备份恢复：$H2MP_BACKUP_DIR"
+        error "文件或目录元数据回滚未能完整完成。请从部署前备份恢复：$H2MP_BACKUP_DIR"
         return 1
     fi
     DEPLOY_ROLLBACK_PENDING=0
-    success '已恢复部署前的证书、私钥和配置文件。'
+    success '已恢复部署前的证书、私钥、配置文件及配置目录权限。'
 }
 
 install_generated_files() {

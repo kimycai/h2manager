@@ -96,6 +96,87 @@ assert_eq '部署回滚恢复配置目录属主和属组' "$test_config_owner" "
 }
 printf '[通过] 部署回滚恢复文件、缺失状态及目录元数据\n'
 
+# Mock systemctl to verify rollback restores the original active and
+# enablement states without touching the host service manager.
+SYSTEMCTL_TEST_ACTIVE='inactive'
+SYSTEMCTL_TEST_ENABLED='disabled'
+SYSTEMCTL_TEST_STATIC=0
+systemctl() {
+    case "$1" in
+        is-active)
+            if [[ "${2:-}" == --quiet ]]; then
+                [[ "$SYSTEMCTL_TEST_ACTIVE" == active ]]
+            else
+                printf '%s\\n' "$SYSTEMCTL_TEST_ACTIVE"
+            fi
+            ;;
+        is-enabled)
+            printf '%s\\n' "$SYSTEMCTL_TEST_ENABLED"
+            ;;
+        enable)
+            if [[ "${2:-}" == --runtime ]]; then
+                SYSTEMCTL_TEST_ENABLED='enabled-runtime'
+            else
+                SYSTEMCTL_TEST_ENABLED='enabled'
+            fi
+            ;;
+        disable)
+            if (( SYSTEMCTL_TEST_STATIC )); then
+                SYSTEMCTL_TEST_ENABLED='static'
+            else
+                SYSTEMCTL_TEST_ENABLED='disabled'
+            fi
+            ;;
+        restart) SYSTEMCTL_TEST_ACTIVE='active' ;;
+        stop) SYSTEMCTL_TEST_ACTIVE='inactive' ;;
+        *) return 1 ;;
+    esac
+}
+
+SERVICE_STATE_CAPTURED=0
+SYSTEMCTL_TEST_ACTIVE='active'
+SYSTEMCTL_TEST_ENABLED='disabled'
+capture_previous_service_state
+assert_eq '捕获原服务运行状态' '1' "$PREVIOUS_SERVICE_ACTIVE"
+assert_eq '捕获原自启动关闭状态' 'disabled' "$PREVIOUS_SERVICE_ENABLED"
+SYSTEMCTL_TEST_ENABLED='enabled'
+SYSTEMCTL_TEST_ACTIVE='inactive'
+restore_previous_service_state
+assert_eq '回滚恢复原服务运行状态' 'active' "$SYSTEMCTL_TEST_ACTIVE"
+assert_eq '回滚保留原自启动关闭状态' 'disabled' "$SYSTEMCTL_TEST_ENABLED"
+printf '[通过] 服务运行中且自启动关闭时的状态回滚\\n'
+
+SERVICE_STATE_CAPTURED=0
+SYSTEMCTL_TEST_ACTIVE='inactive'
+SYSTEMCTL_TEST_ENABLED='enabled'
+capture_previous_service_state
+PREVIOUS_SERVICE_ENABLED='enabled-runtime'
+SYSTEMCTL_TEST_ENABLED='enabled'
+restore_previous_service_state
+assert_eq '回滚恢复 enabled-runtime 状态' 'enabled-runtime' "$SYSTEMCTL_TEST_ENABLED"
+assert_eq '回滚保持原服务停止状态' 'inactive' "$SYSTEMCTL_TEST_ACTIVE"
+printf '[通过] enabled-runtime 与停止状态回滚\\n'
+
+SERVICE_STATE_CAPTURED=0
+SYSTEMCTL_TEST_ENABLED='masked'
+if capture_previous_service_state; then
+    echo '[失败] masked 服务状态不应允许部署' >&2
+    exit 1
+fi
+printf '[通过] masked 服务状态拒绝部署\\n'
+
+SERVICE_STATE_CAPTURED=0
+SYSTEMCTL_TEST_STATIC=1
+SYSTEMCTL_TEST_ENABLED='static'
+SYSTEMCTL_TEST_ACTIVE='inactive'
+capture_previous_service_state
+SYSTEMCTL_TEST_ENABLED='enabled'
+restore_previous_service_state
+assert_eq '回滚恢复 static 状态' 'static' "$SYSTEMCTL_TEST_ENABLED"
+SYSTEMCTL_TEST_STATIC=0
+unset -f systemctl
+printf '[通过] static 服务状态回滚\\n'
+
 # Firewall ownership records must preserve prior entries and use the atomic
 # replacement helper rather than direct append operations.
 test_state_dir="$tmp_dir/state"

@@ -629,7 +629,7 @@ show_deployment_result() {
 
 one_click_deploy() {
     local listen port san_ip password host name stage fingerprint
-    local firewall_rc=0
+    local firewall_rc=0 was_active=0 was_enabled='unknown'
 
     environment_preflight || return 1
 
@@ -727,8 +727,13 @@ one_click_deploy() {
     if ! configure_service; then
         error '服务启动验证失败，正在恢复部署前的配置文件。'
         rollback_deployment_targets "$stage" || true
-        if systemctl is-active --quiet "$HY2_SERVICE"; then
+        if (( was_active )); then
+            systemctl restart "$HY2_SERVICE" >/dev/null 2>&1 || warn '旧配置已恢复，但原服务未能重新启动。'
+        else
             systemctl stop "$HY2_SERVICE" >/dev/null 2>&1 || true
+        fi
+        if [[ "$was_enabled" == disabled ]]; then
+            systemctl disable "$HY2_SERVICE" >/dev/null 2>&1 || warn '恢复原开机自启动关闭状态失败。'
         fi
         error '配置文件已尝试回滚；部署前完整备份仍保留。请检查 systemctl status/journalctl。'
         return 1

@@ -258,6 +258,62 @@ else
 fi
 printf '[通过] 官方安装器调用前的完整性状态门禁\\n'
 
+# Existing service units must resolve to a real system unit file with
+# the expected Hysteria ExecStart. Mock systemctl only; no host unit is read.
+unit_test_dir="$tmp_dir/systemd-units"
+install -d -m 755 "$unit_test_dir"
+cat > "$unit_test_dir/hysteria-server.service" <<EOF
+[Unit]
+Description=Hysteria Server Service (config.yaml)
+[Service]
+ExecStart=$HY2_BINARY server --config $HY2_CONFIG_FILE
+User=hysteria
+Group=hysteria
+[Install]
+WantedBy=multi-user.target
+EOF
+SYSTEMCTL_TEST_FRAGMENT="$unit_test_dir/hysteria-server.service"
+systemctl() {
+    case "$1" in
+        show)
+            case "${2:-}" in
+                "$HY2_SERVICE")
+                    case "${3:-}" in
+                        --property=FragmentPath|--property=FragmentPath --value)
+                            printf '%s\\n' "$SYSTEMCTL_TEST_FRAGMENT"
+                            ;;
+                        --property=User|--property=User --value)
+                            printf 'hysteria\\n'
+                            ;;
+                        *) return 1 ;;
+                    esac
+                    ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *) return 1 ;;
+    esac
+}
+assert_ok '识别受支持目录中的官方格式 unit 文件' validate_hysteria_service_unit
+sed -i 's#ExecStart=.*#ExecStart=/usr/bin/false#' "$SYSTEMCTL_TEST_FRAGMENT"
+if validate_hysteria_service_unit; then
+    echo '[失败] 非预期 ExecStart 的 unit 文件必须拒绝' >&2
+    exit 1
+fi
+sed -i "s#ExecStart=.*#ExecStart=$HY2_BINARY server --config $HY2_CONFIG_FILE#" "$SYSTEMCTL_TEST_FRAGMENT"
+SYSTEMCTL_TEST_FRAGMENT='/tmp/third-party/hysteria-server.service'
+if validate_hysteria_service_unit; then
+    echo '[失败] 非系统单元目录中的 unit 文件必须拒绝' >&2
+    exit 1
+fi
+SYSTEMCTL_TEST_FRAGMENT='/dev/null'
+if validate_hysteria_service_unit; then
+    echo '[失败] masked unit 必须拒绝' >&2
+    exit 1
+fi
+unset -f systemctl
+printf '[通过] systemd FragmentPath、官方 ExecStart 与 masked 状态验证\\n'
+
 # Firewall ownership records must preserve prior entries and use the atomic
 # replacement helper rather than direct append operations.
 test_state_dir="$tmp_dir/state"

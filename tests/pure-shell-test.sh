@@ -314,6 +314,55 @@ fi
 unset -f systemctl
 printf '[通过] systemd FragmentPath、官方 ExecStart 与 masked 状态验证\\n'
 
+# Exercise the complete installation-state decision with mocked probes
+# and installer calls. Partial states must never invoke the installer.
+MOCK_BINARY_PRESENT=0
+MOCK_UNIT_PRESENT=0
+MOCK_INSTALL_CALLS=0
+MOCK_VERIFY_CALLS=0
+hysteria_binary_path_present() { (( MOCK_BINARY_PRESENT == 1 )); }
+get_hysteria_fragment_path() {
+    (( MOCK_UNIT_PRESENT == 1 )) || return 1
+    printf '/tmp/mock-hysteria-server.service'
+}
+verify_hysteria_installation() { (( MOCK_VERIFY_CALLS += 1 )); }
+download_and_install_hysteria() { (( MOCK_INSTALL_CALLS += 1 )); }
+if ensure_hysteria_installed; then
+    echo '[失败] 二进制缺失且 unit 缺失时不应跳过安装器' >&2
+    exit 1
+fi
+assert_eq '全新状态不会误判为已安装' '0' "$MOCK_VERIFY_CALLS"
+assert_eq '全新状态进入官方安装器' '1' "$MOCK_INSTALL_CALLS"
+
+MOCK_INSTALL_CALLS=0
+MOCK_BINARY_PRESENT=1
+MOCK_UNIT_PRESENT=0
+if ensure_hysteria_installed; then
+    echo '[失败] 只有二进制时必须拒绝继续部署' >&2
+    exit 1
+fi
+assert_eq '只有二进制时不调用安装器' '0' "$MOCK_INSTALL_CALLS"
+
+MOCK_BINARY_PRESENT=0
+MOCK_UNIT_PRESENT=1
+if ensure_hysteria_installed; then
+    echo '[失败] 只有 unit 时必须拒绝继续部署' >&2
+    exit 1
+fi
+assert_eq '只有 unit 时不调用安装器' '0' "$MOCK_INSTALL_CALLS"
+
+MOCK_BINARY_PRESENT=1
+MOCK_UNIT_PRESENT=1
+if ! ensure_hysteria_installed; then
+    echo '[失败] 两个组件完整时应通过验证' >&2
+    exit 1
+fi
+assert_eq '完整组件状态调用完整性验证' '1' "$MOCK_VERIFY_CALLS"
+assert_eq '完整组件状态不重复调用安装器' '0' "$MOCK_INSTALL_CALLS"
+unset -f hysteria_binary_path_present get_hysteria_fragment_path
+unset -f verify_hysteria_installation download_and_install_hysteria
+printf '[通过] 安装状态门禁集成测试：全新、半安装及完整状态\\n'
+
 # Firewall ownership records must preserve prior entries and use the atomic
 # replacement helper rather than direct append operations.
 test_state_dir="$tmp_dir/state"

@@ -188,11 +188,15 @@ yaml_quote_single() {
 
 backup_hysteria_directory() {
     local timestamp archive
-    [[ -d "$HY2_CONFIG_DIR" ]] || return 0
-    [[ ! -L "$HY2_CONFIG_DIR" ]] || {
+    if [[ -L "$HY2_CONFIG_DIR" ]]; then
         error "$HY2_CONFIG_DIR 是符号链接，拒绝继续以避免备份或覆盖错误目标。"
         return 1
-    }
+    fi
+    if [[ -e "$HY2_CONFIG_DIR" && ! -d "$HY2_CONFIG_DIR" ]]; then
+        error "$HY2_CONFIG_DIR 已存在但不是目录。"
+        return 1
+    fi
+    [[ -d "$HY2_CONFIG_DIR" ]] || return 0
     install -d -m 700 "$H2MP_BACKUP_DIR"
     timestamp="$(date +%Y%m%d-%H%M%S)"
     archive="$(mktemp "$H2MP_BACKUP_DIR/hysteria-config-$timestamp.XXXXXX.tar.gz")" || return 1
@@ -428,7 +432,9 @@ prepare_firewall_state() {
         error '防火墙状态路径存在符号链接，拒绝修改。'
         return 1
     fi
-    install -d -m 700 "$H2MP_STATE_DIR"
+    install -d -o root -g root -m 700 "$H2MP_STATE_DIR"
+    chown root:root "$H2MP_STATE_DIR"
+    chmod 700 "$H2MP_STATE_DIR"
     if [[ -e "$H2MP_FIREWALL_STATE" && ! -f "$H2MP_FIREWALL_STATE" ]]; then
         error '防火墙状态文件不是普通文件，拒绝修改。'
         return 1
@@ -436,7 +442,20 @@ prepare_firewall_state() {
     if [[ ! -e "$H2MP_FIREWALL_STATE" ]]; then
         install -m 600 /dev/null "$H2MP_FIREWALL_STATE"
     fi
+    chown root:root "$H2MP_FIREWALL_STATE"
     chmod 600 "$H2MP_FIREWALL_STATE"
+}
+
+record_firewall_rule() {
+    local record="$1" tmp
+    tmp="$(mktemp "$H2MP_STATE_DIR/.firewall-state.XXXXXX")" || return 1
+    if ! cat "$H2MP_FIREWALL_STATE" > "$tmp" || ! printf '%s\n' "$record" >> "$tmp"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    chown root:root "$tmp"
+    chmod 600 "$tmp"
+    mv -f -- "$tmp" "$H2MP_FIREWALL_STATE"
 }
 
 configure_firewall() {

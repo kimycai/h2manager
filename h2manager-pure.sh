@@ -712,30 +712,45 @@ one_click_deploy() {
     chmod 700 "$stage"
 
     if ! generate_self_signed_certificate "$san_ip" "$stage"; then
-        rm -rf -- "$stage"
+        cleanup_active_stage
+        ACTIVE_STAGE=''
         return 1
     fi
     if ! write_hysteria_config "$listen" "$password" "$stage"; then
-        rm -rf -- "$stage"
+        cleanup_active_stage
+        ACTIVE_STAGE=''
         return 1
     fi
     if ! validate_generated_config "$stage/config.yaml" "$listen" "$password"; then
-        rm -rf -- "$stage"
         error '配置校验失败，未替换现有配置。'
+        cleanup_active_stage
+        ACTIVE_STAGE=''
         return 1
     fi
 
-    fingerprint="$(get_certificate_fingerprint "$stage/server.crt")" || {
-        rm -rf -- "$stage"
+    if ! fingerprint="$(get_certificate_fingerprint "$stage/server.crt")"; then
+        cleanup_active_stage
+        ACTIVE_STAGE=''
         return 1
-    }
+    fi
+
+    if systemctl is-active --quiet "$HY2_SERVICE"; then
+        was_active=1
+    fi
+    was_enabled="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
+    if [[ "$was_enabled" == masked || "$was_enabled" == masked-runtime ]]; then
+        error "服务单元当前状态为 $was_enabled，拒绝在部署时擅自解除屏蔽。"
+        cleanup_active_stage
+        ACTIVE_STAGE=''
+        return 1
+    fi
 
     if ! install_generated_files "$stage"; then
-        rm -rf -- "$stage"
         error "文件安装未完成。部署前备份位于：$H2MP_BACKUP_DIR"
+        cleanup_active_stage
+        ACTIVE_STAGE=''
         return 1
     fi
-    rm -rf -- "$stage"
     printf '\n客户端认证密码（请立即保存）：%s\n' "$password"
     printf 'TLS SHA-256 指纹：%s\n' "$fingerprint"
 
@@ -751,6 +766,8 @@ one_click_deploy() {
             systemctl disable "$HY2_SERVICE" >/dev/null 2>&1 || warn '恢复原开机自启动关闭状态失败。'
         fi
         error '配置文件已尝试回滚；部署前完整备份仍保留。请检查 systemctl status/journalctl。'
+        cleanup_active_stage
+        ACTIVE_STAGE=''
         return 1
     fi
 

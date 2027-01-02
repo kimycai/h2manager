@@ -971,7 +971,7 @@ PY
 )" || { error '随机密码生成失败。'; return 1; }
         [[ "$password" =~ ^[A-Za-z0-9]{16}$ ]] || { error '随机密码格式校验失败。'; return 1; }
         info '已自动生成 16 位随机认证密码，请妥善保存：'
-        printf '客户端认证密码：%s\\n' "$password"
+        printf '客户端认证密码：%s\n' "$password"
     else
         info '已使用手动输入的客户端认证密码。'
     fi

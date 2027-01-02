@@ -69,6 +69,7 @@ printf '[通过] SHA-256 证书指纹读取及 URI 编码\n'
 test_config_dir="$tmp_dir/config-rollback"
 test_stage="$tmp_dir/deploy-stage"
 install -d -m 751 "$test_config_dir" "$test_stage"
+test_config_owner="$(stat -c '%u:%g' "$test_config_dir")"
 printf 'original certificate\n' > "$test_config_dir/server.crt"
 printf 'original private key\n' > "$test_config_dir/server.key"
 chmod 640 "$test_config_dir/server.key"
@@ -84,8 +85,13 @@ assert_eq '部署回滚恢复原私钥内容' 'original private key' "$(cat "$te
     echo '[失败] 部署回滚未删除原本不存在的配置文件' >&2
     exit 1
 }
+assert_eq '部署回滚恢复配置目录属主和属组' "$test_config_owner" "$(stat -c '%u:%g' "$test_config_dir")"
 [[ "$(stat -c '%a' "$test_config_dir")" == 751 ]] || {
     echo '[失败] 部署回滚未恢复配置目录权限' >&2
+    exit 1
+}
+[[ "$(stat -c '%a' "$test_config_dir/server.key")" == 640 ]] || {
+    echo '[失败] 部署回滚未恢复私钥权限' >&2
     exit 1
 }
 printf '[通过] 部署回滚恢复文件、缺失状态及目录元数据\n'

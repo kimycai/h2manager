@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 # Hysteria 2 Manager - pure Linux Shell edition (development)
-# This file is developed independently from h2manager.sh.
 # Target: Ubuntu 22.04 LTS / 24.04 LTS
-# Runtime policy: Bash + standard Linux/Ubuntu utilities; no Python or PyYAML.
+# Runtime: Bash + standard Ubuntu/Linux tools. No Python, pip, PyYAML or yq.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
+umask 077
 
-readonly H2MP_VERSION="0.1.0-dev"
-readonly H2MP_REPO="kimycai/h2manager"
-readonly H2MP_BRANCH="main"
+readonly H2MP_VERSION="0.2.0-dev"
 readonly HY2_INSTALL_URL="https://get.hy2.sh/"
 readonly HY2_BINARY="/usr/local/bin/hysteria"
 readonly HY2_CONFIG_DIR="/etc/hysteria"
@@ -18,6 +16,8 @@ readonly HY2_TLS_CERT="/etc/hysteria/server.crt"
 readonly HY2_TLS_KEY="/etc/hysteria/server.key"
 readonly HY2_SERVICE="hysteria-server.service"
 readonly H2MP_BACKUP_DIR="/var/backups/h2manager"
+readonly H2MP_STATE_DIR="/var/lib/h2manager"
+readonly H2MP_FIREWALL_STATE="$H2MP_STATE_DIR/firewall-managed.rules"
 
 info()    { printf '[信息] %s\n' "$*"; }
 success() { printf '[成功] %s\n' "$*"; }
@@ -55,61 +55,47 @@ check_supported_os() {
         error '无法读取 /etc/os-release。'
         return 1
     }
-
     # shellcheck disable=SC1091
     source /etc/os-release
-    [[ "${ID:-}" == "ubuntu" ]] || {
+    [[ "${ID:-}" == ubuntu ]] || {
         error '当前开发版首要支持 Ubuntu 22.04 LTS 和 24.04 LTS。'
         return 1
     }
-
     case "${VERSION_ID:-}" in
-        22.04|24.04)
-            success "系统版本：${PRETTY_NAME:-Ubuntu}"
-            ;;
-        *)
-            error "暂不支持 Ubuntu ${VERSION_ID:-未知版本}。"
-            return 1
-            ;;
+        22.04|24.04) success "系统版本：${PRETTY_NAME:-Ubuntu}" ;;
+        *) error "暂不支持 Ubuntu ${VERSION_ID:-未知版本}。"; return 1 ;;
     esac
 }
 
 check_runtime_dependencies() {
-    local cmd
-    local missing=0
-    # Deliberately excludes Python, pip, PyYAML, yq and other YAML runtimes.
-    for cmd in bash curl openssl systemctl ss awk sed grep tar install mktemp date shuf; do
+    local cmd missing=0
+    # GNU tools are expected; BusyBox applets are not accepted as replacements.
+    for cmd in bash curl openssl systemctl ss awk sed grep tar install mktemp date shuf od; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             printf '[缺少] %s\n' "$cmd"
             missing=1
         fi
     done
-
     if (( missing )); then
-        error '存在缺失的系统命令；本阶段只报告，不自动安装依赖。'
+        error '存在缺失的系统命令；请先安装对应 Ubuntu 系统组件。'
         return 1
     fi
-
-    success '基础系统命令检查通过。'
+    success '基础系统命令检查通过（不需要 Python）。'
 }
 
 generate_random_password() {
     local alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
     local indices index password=''
     require_command shuf || return 1
-
-    # GNU shuf reads cryptographically strong random bytes from the kernel.
     indices="$(shuf --random-source=/dev/urandom -r -i 0-61 -n 16)" || {
         error '安全随机密码生成失败。'
         return 1
     }
-
     while IFS= read -r index; do
         [[ "$index" =~ ^[0-9]+$ ]] || return 1
         (( index >= 0 && index < 62 )) || return 1
         password+="${alphabet:index:1}"
     done <<< "$indices"
-
     [[ "${#password}" -eq 16 ]] || {
         error '随机密码长度校验失败。'
         return 1
@@ -124,16 +110,550 @@ check_random_generator() {
         error '随机密码格式校验失败。'
         return 1
     }
-    success '安全随机密码生成器检查通过（16 位字母数字，不显示密码）。'
+    success '安全随机密码生成器检查通过。'
 }
 
-check_openssl() {
-    local version
-    version="$(openssl version 2>/dev/null)" || {
-        error '无法执行 OpenSSL。'
+validate_port() {
+    local port="$1"
+    [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 1
+    (( 10#$port >= 1 && 10#$port <= 65535 ))
+}
+
+validate_listen_address() {
+    local address="$1" port
+    case "$address" in
+        :[0-9]*|0.0.0.0:[0-9]*|'[::]:'[0-9]*)
+            port="${address##*:}"
+            validate_port "$port"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+validate_san_ip() {
+    local value="$1" octet
+    local -a octets=()
+    if [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        IFS='.' read -r -a octets <<< "$value"
+        [[ "${#octets[@]}" -eq 4 ]] || return 1
+        for octet in "${octets[@]}"; do
+            [[ "$octet" =~ ^[0-9]{1,3}$ ]] || return 1
+            (( 10#$octet <= 255 )) || return 1
+        done
+        return 0
+    fi
+    if [[ "$value" == *:* && "$value" =~ ^[0-9A-Fa-f:]+$ ]]; then
+        return 0
+    fi
+    return 1
+}
+
+validate_server_host() {
+    local host="$1"
+    [[ -n "$host" && "$host" != *[$' \t\r\n/\\@?#']* ]] || return 1
+    if [[ "$host" == *:* ]]; then
+        [[ "$host" =~ ^[0-9A-Fa-f:]+$ ]]
+    else
+        [[ "$host" =~ ^[A-Za-z0-9.-]+$ && "$host" != .* && "$host" != *. ]]
+    fi
+}
+
+percent_encode() {
+    local LC_ALL=C input="$1" output='' char code encoded i
+    for ((i=0; i<${#input}; i+=1)); do
+        char="${input:i:1}"
+        case "$char" in
+            [a-zA-Z0-9.~_-]) output+="$char" ;;
+            *)
+                printf -v code '%d' "'$char"
+                printf -v encoded '%%%02X' "$code"
+                output+="$encoded"
+                ;;
+        esac
+    done
+    printf '%s' "$output"
+}
+
+yaml_quote_single() {
+    local value="$1"
+    [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || {
+        error 'YAML 字符串不能包含换行符。'
         return 1
     }
-    info "OpenSSL：$version"
+    value="${value//\'/\'\'}"
+    printf "'%s'" "$value"
+}
+
+backup_hysteria_directory() {
+    local timestamp archive
+    [[ -d "$HY2_CONFIG_DIR" ]] || return 0
+    [[ ! -L "$HY2_CONFIG_DIR" ]] || {
+        error "$HY2_CONFIG_DIR 是符号链接，拒绝继续以避免备份或覆盖错误目标。"
+        return 1
+    }
+    install -d -m 700 "$H2MP_BACKUP_DIR"
+    timestamp="$(date +%Y%m%d-%H%M%S)"
+    archive="$(mktemp "$H2MP_BACKUP_DIR/hysteria-config-$timestamp.XXXXXX.tar.gz")" || return 1
+    if tar -czf "$archive" -C /etc hysteria; then
+        chmod 600 "$archive"
+        success "部署前配置备份：$archive"
+    else
+        rm -f -- "$archive"
+        error '配置目录备份失败，已中止部署。'
+        return 1
+    fi
+}
+
+download_and_install_hysteria() {
+    local installer
+    installer="$(mktemp)" || return 1
+    info '正在下载 Hysteria 官方安装脚本……'
+    if ! curl -fsSL --connect-timeout 15 --retry 2 "$HY2_INSTALL_URL" -o "$installer"; then
+        rm -f -- "$installer"
+        error '下载官方安装脚本失败。'
+        return 1
+    fi
+    if [[ ! -s "$installer" ]] || ! grep -q 'hysteria' "$installer"; then
+        rm -f -- "$installer"
+        error '下载内容为空或未通过基本内容检查。'
+        return 1
+    fi
+    if ! bash -n "$installer"; then
+        rm -f -- "$installer"
+        error '官方安装脚本语法检查失败。'
+        return 1
+    fi
+    if ! bash "$installer"; then
+        rm -f -- "$installer"
+        error '官方安装器执行失败，请检查上方输出。'
+        return 1
+    fi
+    rm -f -- "$installer"
+    [[ -x "$HY2_BINARY" ]] || {
+        error "官方安装器执行结束，但未发现可执行文件：$HY2_BINARY"
+        return 1
+    }
+    systemctl cat "$HY2_SERVICE" >/dev/null 2>&1 || {
+        error "官方安装器执行结束，但未发现服务单元：$HY2_SERVICE"
+        return 1
+    }
+    success 'Hysteria 官方安装完成。'
+}
+
+ensure_hysteria_installed() {
+    if [[ -x "$HY2_BINARY" ]] && systemctl cat "$HY2_SERVICE" >/dev/null 2>&1; then
+        info '检测到 Hysteria 二进制和官方服务单元，跳过安装及升级。'
+        return 0
+    fi
+    download_and_install_hysteria
+}
+
+get_service_identity() {
+    local user group
+    user="$(systemctl show "$HY2_SERVICE" --property=User --value 2>/dev/null || true)"
+    [[ -n "$user" ]] || user=root
+    if [[ "$user" == root ]]; then
+        printf 'root:root'
+        return 0
+    fi
+    id "$user" >/dev/null 2>&1 || {
+        error "systemd 服务指定的用户不存在：$user"
+        return 1
+    }
+    group="$(id -gn "$user")" || return 1
+    printf '%s:%s' "$user" "$group"
+}
+
+generate_self_signed_certificate() {
+    local san_ip="$1" stage="$2" identity owner group
+    identity="$(get_service_identity)" || return 1
+    owner="${identity%%:*}"
+    group="${identity#*:}"
+
+    if [[ -n "$san_ip" ]]; then
+        validate_san_ip "$san_ip" || {
+            error '证书 SAN 必须填写有效 IPv4 或 IPv6 地址。'
+            return 1
+        }
+        openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 \
+            -keyout "$stage/server.key" \
+            -out "$stage/server.crt" \
+            -subj '/CN=Hysteria 2 Self-Signed' \
+            -addext "subjectAltName=IP:$san_ip" || return 1
+    else
+        openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 \
+            -keyout "$stage/server.key" \
+            -out "$stage/server.crt" \
+            -subj '/CN=Hysteria 2 Self-Signed' || return 1
+    fi
+
+    openssl x509 -in "$stage/server.crt" -noout -checkend 0 >/dev/null || {
+        error '新证书有效期检查失败。'
+        return 1
+    }
+    openssl x509 -in "$stage/server.crt" -noout -subject >/dev/null || return 1
+    openssl verify -CAfile "$stage/server.crt" "$stage/server.crt" >/dev/null 2>&1 || {
+        error '新证书自签验证失败。'
+        return 1
+    }
+    if [[ -n "$san_ip" ]]; then
+        openssl x509 -in "$stage/server.crt" -noout -checkip "$san_ip" >/dev/null 2>&1 || {
+            error '证书 SAN 地址校验失败。'
+            return 1
+        }
+    fi
+
+    local cert_pub key_pub
+    cert_pub="$(openssl x509 -in "$stage/server.crt" -pubkey -noout | openssl pkey -pubin -outform DER 2>/dev/null | openssl dgst -sha256)"
+    key_pub="$(openssl pkey -in "$stage/server.key" -pubout -outform DER 2>/dev/null | openssl dgst -sha256)"
+    [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]] || {
+        error '证书与私钥不匹配。'
+        return 1
+    }
+
+    chown root:"$group" "$stage/server.crt" "$stage/server.key"
+    chmod 640 "$stage/server.key"
+    chmod 644 "$stage/server.crt"
+    success '自签证书生成成功，证书有效且与私钥匹配。'
+}
+
+get_certificate_fingerprint() {
+    local cert="$1" fingerprint
+    fingerprint="$(openssl x509 -in "$cert" -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//; s/://g' | tr 'A-F' 'a-f')"
+    [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || {
+        error '无法读取有效的 SHA-256 证书指纹。'
+        return 1
+    }
+    printf '%s' "$fingerprint"
+}
+
+write_hysteria_config() {
+    local listen="$1" password="$2" stage="$3" identity group
+    identity="$(get_service_identity)" || return 1
+    group="${identity#*:}"
+
+    {
+        printf 'listen: %s\n' "$(yaml_quote_single "$listen")"
+        printf 'tls:\n'
+        printf '  cert: %s\n' "$(yaml_quote_single "$HY2_TLS_CERT")"
+        printf '  key: %s\n' "$(yaml_quote_single "$HY2_TLS_KEY")"
+        printf 'auth:\n'
+        printf '  type: password\n'
+        printf '  password: %s\n' "$(yaml_quote_single "$password")"
+    } > "$stage/config.yaml" || return 1
+
+    chown root:"$group" "$stage/config.yaml"
+    chmod 640 "$stage/config.yaml"
+}
+
+validate_generated_config() {
+    local file="$1" listen="$2" password="$3"
+    [[ -s "$file" && -f "$file" && ! -L "$file" ]] || {
+        error '生成的配置文件不存在、为空或不是普通文件。'
+        return 1
+    }
+    grep -Fxq "listen: $(yaml_quote_single "$listen")" "$file" || return 1
+    grep -Fxq 'tls:' "$file" || return 1
+    grep -Fxq "  cert: $(yaml_quote_single "$HY2_TLS_CERT")" "$file" || return 1
+    grep -Fxq "  key: $(yaml_quote_single "$HY2_TLS_KEY")" "$file" || return 1
+    grep -Fxq 'auth:' "$file" || return 1
+    grep -Fxq '  type: password' "$file" || return 1
+    grep -Fxq "  password: $(yaml_quote_single "$password")" "$file" || return 1
+    success '管理器生成的 YAML 结构和关键字段检查通过。'
+}
+
+install_generated_files() {
+    local stage="$1" identity owner group target
+    identity="$(get_service_identity)" || return 1
+    owner="${identity%%:*}"
+    group="${identity#*:}"
+
+    for target in "$HY2_TLS_CERT" "$HY2_TLS_KEY" "$HY2_CONFIG_FILE"; do
+        if [[ -L "$target" || ( -e "$target" && ! -f "$target" ) ]]; then
+            error "目标路径不是普通文件或是符号链接，拒绝覆盖：$target"
+            return 1
+        fi
+    done
+
+    install -d -o root -g "$group" -m 750 "$HY2_CONFIG_DIR"
+    chown root:"$group" "$stage/server.crt" "$stage/server.key" "$stage/config.yaml"
+    chmod 644 "$stage/server.crt"
+    chmod 640 "$stage/server.key" "$stage/config.yaml"
+
+    # Stage and destination are on the same filesystem; each rename is atomic.
+    mv -f -- "$stage/server.crt" "$HY2_TLS_CERT" || return 1
+    mv -f -- "$stage/server.key" "$HY2_TLS_KEY" || return 1
+    mv -f -- "$stage/config.yaml" "$HY2_CONFIG_FILE" || return 1
+
+    if [[ "$owner" == root ]]; then
+        chmod 700 "$HY2_CONFIG_DIR"
+        chmod 600 "$HY2_TLS_KEY" "$HY2_CONFIG_FILE"
+    fi
+    success '证书、私钥和配置文件已安装到 /etc/hysteria。'
+}
+
+configure_service() {
+    if ! systemctl cat "$HY2_SERVICE" >/dev/null 2>&1; then
+        error "未找到官方服务单元：$HY2_SERVICE"
+        return 1
+    fi
+    systemctl daemon-reload || return 1
+    if ! systemctl enable "$HY2_SERVICE"; then
+        error '设置开机自启动失败。'
+        return 1
+    fi
+    systemctl is-enabled --quiet "$HY2_SERVICE" || {
+        error 'systemd 未确认服务已启用开机自启动。'
+        return 1
+    }
+    success 'Hysteria 开机自启动已启用。'
+
+    if ! systemctl restart "$HY2_SERVICE"; then
+        error 'Hysteria 服务启动/重启命令失败。'
+        systemctl status "$HY2_SERVICE" --no-pager || true
+        return 1
+    fi
+    if ! systemctl is-active --quiet "$HY2_SERVICE"; then
+        error 'Hysteria 服务未进入 active 状态。'
+        systemctl status "$HY2_SERVICE" --no-pager || true
+        return 1
+    fi
+    success 'Hysteria 服务已启动并处于 active 状态。'
+}
+
+prepare_firewall_state() {
+    if [[ -L "$H2MP_STATE_DIR" || -L "$H2MP_FIREWALL_STATE" ]]; then
+        error '防火墙状态路径存在符号链接，拒绝修改。'
+        return 1
+    fi
+    install -d -m 700 "$H2MP_STATE_DIR"
+    if [[ -e "$H2MP_FIREWALL_STATE" && ! -f "$H2MP_FIREWALL_STATE" ]]; then
+        error '防火墙状态文件不是普通文件，拒绝修改。'
+        return 1
+    fi
+    if [[ ! -e "$H2MP_FIREWALL_STATE" ]]; then
+        install -m 600 /dev/null "$H2MP_FIREWALL_STATE"
+    fi
+    chmod 600 "$H2MP_FIREWALL_STATE"
+}
+
+configure_firewall() {
+    local port="$1" ufw_active=0 firewalld_active=0 zone
+    echo
+    echo '========== 最后一步：防火墙配置 =========='
+
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        ufw_active=1
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+        firewalld_active=1
+    fi
+
+    if (( ufw_active && firewalld_active )); then
+        warn 'UFW 和 firewalld 同时处于活动状态；为避免重复或冲突修改，本次不自动调整防火墙。'
+        return 1
+    fi
+    if (( ! ufw_active && ! firewalld_active )); then
+        warn '未发现正在运行的 UFW 或 firewalld。管理器不会自动安装防火墙或修改 nftables/iptables。'
+        return 1
+    fi
+
+    if ! confirm "是否放行 UDP $port 端口？"; then
+        warn '用户跳过防火墙配置。请自行确认主机和云端 UDP 端口规则。'
+        return 2
+    fi
+
+    prepare_firewall_state || return 1
+
+    if (( ufw_active )); then
+        if ufw status | grep -Eq "(^|[[:space:]])${port}/udp([[:space:]]|$).*ALLOW"; then
+            info "UFW 已存在 UDP $port 放行规则，不重复添加，也不认领该规则。"
+            return 0
+        fi
+        ufw allow "$port/udp" comment 'h2manager-managed' || {
+            error 'UFW 添加规则失败。'
+            return 1
+        }
+        printf 'ufw|%s\n' "$port" >> "$H2MP_FIREWALL_STATE"
+        chmod 600 "$H2MP_FIREWALL_STATE"
+        success "UFW 已放行 UDP $port，并记录为管理器创建的规则。"
+        return 0
+    fi
+
+    zone="$(firewall-cmd --get-default-zone)" || return 1
+    if firewall-cmd --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
+        info "firewalld 区域 $zone 已存在 UDP $port 放行规则，不重复添加，也不认领该规则。"
+        return 0
+    fi
+    firewall-cmd --zone="$zone" --permanent --add-port="$port/udp" || {
+        error 'firewalld 添加永久规则失败。'
+        return 1
+    }
+    if ! firewall-cmd --reload; then
+        warn 'firewalld reload 失败，尝试撤销刚添加的永久规则。'
+        firewall-cmd --zone="$zone" --permanent --remove-port="$port/udp" >/dev/null 2>&1 || true
+        firewall-cmd --reload >/dev/null 2>&1 || true
+        return 1
+    fi
+    if ! firewall-cmd --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
+        error 'firewalld reload 后未能验证 UDP 规则。'
+        return 1
+    fi
+    printf 'firewalld|%s|%s\n' "$zone" "$port" >> "$H2MP_FIREWALL_STATE"
+    chmod 600 "$H2MP_FIREWALL_STATE"
+    success "firewalld 区域 $zone 已放行 UDP $port，并记录管理器所有权。"
+}
+
+show_deployment_result() {
+    local host="$1" port="$2" password="$3" fingerprint="$4" name="$5"
+    local uri_host encoded_password encoded_name link
+    if [[ "$host" == *:* ]]; then uri_host="[$host]"; else uri_host="$host"; fi
+    encoded_password="$(percent_encode "$password")"
+    encoded_name="$(percent_encode "$name")"
+    link="hysteria2://${encoded_password}@${uri_host}:${port}/?insecure=1&pinSHA256=${fingerprint}&name=${encoded_name}"
+
+    echo
+    echo '========== Hysteria 2 部署结果 =========='
+    printf '服务状态：'
+    if systemctl is-active --quiet "$HY2_SERVICE"; then
+        printf 'active\n'
+    else
+        printf '未运行\n'
+    fi
+    printf '开机自启动：'
+    systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true
+    printf '服务器地址：%s\n' "$host"
+    printf 'UDP 端口：%s\n' "$port"
+    printf '客户端认证密码：%s\n' "$password"
+    printf 'TLS 证书：%s\n' "$HY2_TLS_CERT"
+    printf 'TLS SHA-256 指纹：%s\n' "$fingerprint"
+    printf '客户端链接：\n%s\n' "$link"
+    echo
+    warn '客户端链接包含认证密码，请勿公开分享；建议立即复制并妥善保存。'
+    warn '自签证书使用 insecure=1 与 pinSHA256 指纹固定；请勿删除或随意更换证书。'
+    warn 'Oracle Cloud 的 VCN Security List/NSG 仍需单独放行相同 UDP 端口，本脚本不会修改云端规则。'
+}
+
+one_click_deploy() {
+    local listen port san_ip password host name stage fingerprint
+    local firewall_rc=0
+
+    environment_preflight || return 1
+
+    echo
+    echo '========== 一键部署参数 =========='
+    read -r -p '监听地址 [默认 :443]：' listen || return 1
+    listen="${listen:-:443}"
+    validate_listen_address "$listen" || {
+        error '监听地址格式不支持。请使用 :443、0.0.0.0:443 或 [::]:443 形式。'
+        return 1
+    }
+    port="${listen##*:}"
+
+    read -r -p '证书 SAN 公网 IP（可留空）：' san_ip || return 1
+    if [[ -n "$san_ip" ]]; then
+        validate_san_ip "$san_ip" || {
+            error 'SAN 地址不是有效的 IPv4/IPv6 格式。'
+            return 1
+        }
+    fi
+
+    read -r -s -p '客户端认证密码（直接回车自动生成 16 位随机密码）：' password || return 1
+    printf '\n'
+    if [[ -z "$password" ]]; then
+        password="$(generate_random_password)" || return 1
+        success '已生成 16 位安全随机密码。'
+    else
+        [[ "$password" != *$'\n'* && "$password" != *$'\r'* ]] || return 1
+        info '已使用手动输入的客户端认证密码。'
+    fi
+
+    read -r -p '客户端连接地址（公网 IP 或域名）：' host || return 1
+    validate_server_host "$host" || {
+        error '服务器地址格式不正确。IPv6 请填写不带方括号的地址。'
+        return 1
+    }
+    read -r -p '节点名称 [默认 Hysteria-2]：' name || return 1
+    name="${name:-Hysteria-2}"
+    [[ "$name" != *$'\n'* && "$name" != *$'\r'* ]] || return 1
+
+    if [[ -d "$HY2_CONFIG_DIR" ]]; then
+        warn "检测到现有目录 $HY2_CONFIG_DIR。部署会覆盖其中的 config.yaml、server.crt 和 server.key。"
+        confirm '是否继续？继续前会完整备份整个 /etc/hysteria 目录' || {
+            info '用户取消部署。'
+            return 0
+        }
+    fi
+
+    backup_hysteria_directory || return 1
+
+    ensure_hysteria_installed || return 1
+
+    # Installer may create its example config. The earlier backup is retained.
+    if [[ -e "$HY2_CONFIG_DIR" && ! -d "$HY2_CONFIG_DIR" ]]; then
+        error "$HY2_CONFIG_DIR 已存在但不是目录。"
+        return 1
+    fi
+    if [[ -L "$HY2_CONFIG_DIR" ]]; then
+        error "$HY2_CONFIG_DIR 是符号链接，拒绝写入。"
+        return 1
+    fi
+    install -d -m 750 "$HY2_CONFIG_DIR"
+    stage="$(mktemp -d "$HY2_CONFIG_DIR/.h2m-deploy.XXXXXX")" || return 1
+    chmod 700 "$stage"
+
+    if ! generate_self_signed_certificate "$san_ip" "$stage"; then
+        rm -rf -- "$stage"
+        return 1
+    fi
+    if ! write_hysteria_config "$listen" "$password" "$stage"; then
+        rm -rf -- "$stage"
+        return 1
+    fi
+    if ! validate_generated_config "$stage/config.yaml" "$listen" "$password"; then
+        rm -rf -- "$stage"
+        error '配置校验失败，未替换现有配置。'
+        return 1
+    fi
+
+    fingerprint="$(get_certificate_fingerprint "$stage/server.crt")" || {
+        rm -rf -- "$stage"
+        return 1
+    }
+
+    if ! install_generated_files "$stage"; then
+        rm -rf -- "$stage"
+        error "文件安装未完成。部署前备份位于：$H2MP_BACKUP_DIR"
+        return 1
+    fi
+    rm -rf -- "$stage"
+
+    if ! configure_service; then
+        error '配置文件和证书已写入，但服务未能通过启动验证。部署备份仍保留，请检查 systemctl status/journalctl。'
+        return 1
+    fi
+
+    # Firewall is deliberately last; a firewall failure does not uninstall
+    # Hysteria or delete the newly generated configuration and certificates.
+    if configure_firewall "$port"; then
+        firewall_rc=0
+    else
+        firewall_rc=$?
+        if (( firewall_rc == 2 )); then
+            warn '已跳过防火墙修改。'
+        else
+            warn '防火墙配置未完成；Hysteria 服务仍保持已启动状态。'
+        fi
+    fi
+
+    show_deployment_result "$host" "$port" "$password" "$fingerprint" "$name"
+    if (( firewall_rc == 0 )); then
+        success '一键部署流程已完成。'
+    else
+        warn 'Hysteria 已部署并启动，但防火墙步骤未完成；请手动核对主机防火墙及云端 UDP 规则。'
+    fi
 }
 
 environment_preflight() {
@@ -141,7 +661,7 @@ environment_preflight() {
     echo '========== 部署环境预检 =========='
     check_supported_os || return 1
     check_runtime_dependencies || return 1
-    check_openssl || return 1
+    openssl version || return 1
     check_random_generator || return 1
 
     if [[ -x "$HY2_BINARY" ]]; then
@@ -149,20 +669,17 @@ environment_preflight() {
     else
         info '尚未检测到 Hysteria 二进制。'
     fi
-
-    if [[ -s "$HY2_CONFIG_FILE" ]]; then
-        warn "检测到现有配置：$HY2_CONFIG_FILE；后续部署必须先备份并取得用户确认。"
+    if systemctl cat "$HY2_SERVICE" >/dev/null 2>&1; then
+        info "检测到官方服务单元：$HY2_SERVICE"
     else
-        info '未检测到非空 Hysteria 配置文件。'
+        info '尚未检测到官方 Hysteria 服务单元。'
     fi
-
-    success '环境预检完成。本功能只读检查，没有安装软件或修改系统。'
-}
-
-show_deployment_placeholder() {
-    echo
-    warn '一键部署流程正在分阶段开发，当前版本不会执行安装或修改系统。'
-    info '后续将依次实现：官方安装、证书生成、配置生成、配置验证、服务启用与启动、防火墙配置、连接信息展示。'
+    if [[ -s "$HY2_CONFIG_FILE" ]]; then
+        warn "检测到现有配置：$HY2_CONFIG_FILE；部署前将提示备份和覆盖。"
+    else
+        info '未检测到非空配置文件。'
+    fi
+    success '环境预检完成。'
 }
 
 show_main_menu() {
@@ -171,7 +688,7 @@ show_main_menu() {
     echo '       Hysteria 2 Manager（纯 Shell）'
     echo "                 v$H2MP_VERSION"
     echo '=========================================='
-    echo '1. 一键部署 Hysteria 2（开发中）'
+    echo '1. 一键部署 Hysteria 2'
     echo '2. 部署环境预检'
     echo '0. 退出'
     echo '------------------------------------------'
@@ -179,14 +696,13 @@ show_main_menu() {
 
 main() {
     require_root || exit 1
-
     while true; do
         show_main_menu
         local choice
         read -r -p '请选择：' choice || break
         case "$choice" in
             1)
-                show_deployment_placeholder
+                one_click_deploy || warn '一键部署未完全完成；管理器保持运行。'
                 pause
                 ;;
             2)

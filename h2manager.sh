@@ -4,7 +4,7 @@ set -Eeuo pipefail
 
 readonly H2M_VERSION="2.0.0-rebuild"
 readonly H2M_REPO="kimycai/h2manager"
-readonly H2M_BRANCH="rebuild-v2"
+readonly H2M_BRANCH="main"
 readonly H2M_INSTALL_PATH="/usr/local/bin/h2manager"
 readonly H2M_RAW_URL="https://raw.githubusercontent.com/${H2M_REPO}/${H2M_BRANCH}/h2manager.sh"
 

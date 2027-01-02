@@ -372,6 +372,20 @@ validate_generated_config() {
 # generated private keys or credentials behind.
 ACTIVE_STAGE=''
 DEPLOY_ROLLBACK_PENDING=0
+SERVICE_STATE_CAPTURED=0
+PREVIOUS_SERVICE_ACTIVE=0
+PREVIOUS_SERVICE_ENABLED='unknown'
+restore_previous_service_state() {
+    (( SERVICE_STATE_CAPTURED )) || return 0
+    if (( PREVIOUS_SERVICE_ACTIVE )); then
+        systemctl restart "$HY2_SERVICE" >/dev/null 2>&1 || warn '文件已回滚，但原 Hysteria 服务未能恢复运行。'
+    else
+        systemctl stop "$HY2_SERVICE" >/dev/null 2>&1 || true
+    fi
+    if [[ "$PREVIOUS_SERVICE_ENABLED" == disabled ]]; then
+        systemctl disable "$HY2_SERVICE" >/dev/null 2>&1 || warn '恢复原开机自启动关闭状态失败。'
+    fi
+}
 cleanup_active_stage() {
     if [[ "${DEPLOY_ROLLBACK_PENDING:-0}" == 1 &&
           -n "${ACTIVE_STAGE:-}" &&
@@ -379,6 +393,7 @@ cleanup_active_stage() {
           ! -L "$ACTIVE_STAGE/rollback" ]]; then
         warn '检测到部署被中断且文件事务尚未完成，退出前尝试自动回滚。'
         rollback_deployment_targets "$ACTIVE_STAGE" || true
+        restore_previous_service_state
         DEPLOY_ROLLBACK_PENDING=0
     fi
     if [[ -n "${ACTIVE_STAGE:-}" && -d "$ACTIVE_STAGE" && ! -L "$ACTIVE_STAGE" ]]; then
@@ -706,10 +721,14 @@ one_click_deploy() {
         error "$HY2_CONFIG_DIR 是符号链接，拒绝写入。"
         return 1
     fi
-    install -d -m 750 "$HY2_CONFIG_DIR"
+    install -d -m 750 "$HY2_CONFIG_DIR" || return 1
     stage="$(mktemp -d "$HY2_CONFIG_DIR/.h2m-deploy.XXXXXX")" || return 1
     ACTIVE_STAGE="$stage"
-    chmod 700 "$stage"
+    chmod 700 "$stage" || {
+        cleanup_active_stage
+        ACTIVE_STAGE=''
+        return 1
+    }
 
     if ! generate_self_signed_certificate "$san_ip" "$stage"; then
         cleanup_active_stage
@@ -738,6 +757,9 @@ one_click_deploy() {
         was_active=1
     fi
     was_enabled="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
+    PREVIOUS_SERVICE_ACTIVE="$was_active"
+    PREVIOUS_SERVICE_ENABLED="$was_enabled"
+    SERVICE_STATE_CAPTURED=1
     if [[ "$was_enabled" == masked || "$was_enabled" == masked-runtime ]]; then
         error "服务单元当前状态为 $was_enabled，拒绝在部署时擅自解除屏蔽。"
         cleanup_active_stage
@@ -757,14 +779,7 @@ one_click_deploy() {
     if ! configure_service; then
         error '服务启动验证失败，正在恢复部署前的配置文件。'
         rollback_deployment_targets "$stage" || true
-        if (( was_active )); then
-            systemctl restart "$HY2_SERVICE" >/dev/null 2>&1 || warn '旧配置已恢复，但原服务未能重新启动。'
-        else
-            systemctl stop "$HY2_SERVICE" >/dev/null 2>&1 || true
-        fi
-        if [[ "$was_enabled" == disabled ]]; then
-            systemctl disable "$HY2_SERVICE" >/dev/null 2>&1 || warn '恢复原开机自启动关闭状态失败。'
-        fi
+        restore_previous_service_state
         error '配置文件已尝试回滚；部署前完整备份仍保留。请检查 systemctl status/journalctl。'
         cleanup_active_stage
         ACTIVE_STAGE=''
@@ -773,6 +788,7 @@ one_click_deploy() {
 
     # Service validation succeeded; rollback snapshots are no longer needed.
     DEPLOY_ROLLBACK_PENDING=0
+    SERVICE_STATE_CAPTURED=0
     rm -rf -- "$stage"
     ACTIVE_STAGE=''
 

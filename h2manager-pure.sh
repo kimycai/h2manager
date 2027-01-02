@@ -442,10 +442,14 @@ install_generated_files() {
     group="${identity#*:}"
 
     snapshot_deployment_targets "$stage" || return 1
-    install -d -o root -g "$group" -m 750 "$HY2_CONFIG_DIR" || return 1
-    chown root:"$group" "$stage/server.crt" "$stage/server.key" "$stage/config.yaml" || return 1
-    chmod 644 "$stage/server.crt" || return 1
-    chmod 640 "$stage/server.key" "$stage/config.yaml" || return 1
+    if ! install -d -o root -g "$group" -m 750 "$HY2_CONFIG_DIR" ||
+       ! chown root:"$group" "$stage/server.crt" "$stage/server.key" "$stage/config.yaml" ||
+       ! chmod 644 "$stage/server.crt" ||
+       ! chmod 640 "$stage/server.key" "$stage/config.yaml"; then
+        error '准备目标目录或设置暂存文件权限失败，正在取消文件事务。'
+        rollback_deployment_targets "$stage" || true
+        return 1
+    fi
 
     # Individual renames are atomic; snapshots provide transaction rollback
     # if any later rename or permission operation fails.

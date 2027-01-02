@@ -355,7 +355,7 @@ service_autostart_status() {
         return 1
     fi
     state="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
-    printf 'Hysteria 服务：%s\\n' "$HY2_SERVICE"
+    printf 'Hysteria 服务：%s\n' "$HY2_SERVICE"
     case "$state" in
         enabled) success '开机自启动：已启用（enabled）' ;;
         disabled) warn '开机自启动：未启用（disabled）' ;;

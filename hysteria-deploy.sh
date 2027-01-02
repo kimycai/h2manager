@@ -331,8 +331,8 @@ generate_client_link() {
     password_raw=$(sed -n 's/^[[:space:]]*password:[[:space:]]*//p' "$config_file" | head -n1)
     [ -n "$password_raw" ] || { printf "${RED}无法读取认证密码。${NC}\\n"; return 1; }
     if [[ "$password_raw" == \"*\" ]]; then
-        password_raw="${password_raw#\\"}"
-        password_raw="${password_raw%\\"}"
+        password_raw=${password_raw#\"}
+        password_raw=${password_raw%\"}
         password=$(printf '%s' "$password_raw" | sed 's/\\\\/\\/g; s/\\"/"/g')
     else
         password="$password_raw"

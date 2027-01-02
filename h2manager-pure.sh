@@ -375,16 +375,80 @@ DEPLOY_ROLLBACK_PENDING=0
 SERVICE_STATE_CAPTURED=0
 PREVIOUS_SERVICE_ACTIVE=0
 PREVIOUS_SERVICE_ENABLED='unknown'
+
+capture_previous_service_state() {
+    local enabled_state active_state
+    active_state="$(systemctl is-active "$HY2_SERVICE" 2>/dev/null || true)"
+    enabled_state="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
+
+    case "$enabled_state" in
+        enabled|enabled-runtime|disabled|static|indirect) ;;
+        masked|masked-runtime)
+            error "服务单元当前状态为 $enabled_state，拒绝在部署时擅自解除屏蔽。"
+            return 1
+            ;;
+        *)
+            error "无法安全保存服务自启动状态（$enabled_state），拒绝继续部署。"
+            return 1
+            ;;
+    esac
+
+    if [[ "$active_state" == active ]]; then
+        PREVIOUS_SERVICE_ACTIVE=1
+    else
+        PREVIOUS_SERVICE_ACTIVE=0
+    fi
+    PREVIOUS_SERVICE_ENABLED="$enabled_state"
+    SERVICE_STATE_CAPTURED=1
+}
+
 restore_previous_service_state() {
     (( SERVICE_STATE_CAPTURED )) || return 0
+    local failed=0 actual_active actual_enabled
+
+    # Restore the enablement policy independently from the runtime state.
+    case "$PREVIOUS_SERVICE_ENABLED" in
+        enabled)
+            systemctl enable "$HY2_SERVICE" >/dev/null 2>&1 || failed=1
+            ;;
+        enabled-runtime)
+            systemctl disable "$HY2_SERVICE" >/dev/null 2>&1 || failed=1
+            systemctl enable --runtime "$HY2_SERVICE" >/dev/null 2>&1 || failed=1
+            ;;
+        disabled|static|indirect)
+            systemctl disable "$HY2_SERVICE" >/dev/null 2>&1 || failed=1
+            ;;
+        *)
+            warn "无法恢复未知的原开机自启动状态：$PREVIOUS_SERVICE_ENABLED"
+            failed=1
+            ;;
+    esac
+
     if (( PREVIOUS_SERVICE_ACTIVE )); then
-        systemctl restart "$HY2_SERVICE" >/dev/null 2>&1 || warn '文件已回滚，但原 Hysteria 服务未能恢复运行。'
+        systemctl restart "$HY2_SERVICE" >/dev/null 2>&1 || failed=1
     else
-        systemctl stop "$HY2_SERVICE" >/dev/null 2>&1 || true
+        systemctl stop "$HY2_SERVICE" >/dev/null 2>&1 || failed=1
     fi
-    if [[ "$PREVIOUS_SERVICE_ENABLED" == disabled ]]; then
-        systemctl disable "$HY2_SERVICE" >/dev/null 2>&1 || warn '恢复原开机自启动关闭状态失败。'
+
+    actual_enabled="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
+    if [[ "$actual_enabled" != "$PREVIOUS_SERVICE_ENABLED" ]]; then
+        warn "开机自启动状态恢复不一致：原状态 $PREVIOUS_SERVICE_ENABLED，当前状态 $actual_enabled。"
+        failed=1
     fi
+
+    if (( PREVIOUS_SERVICE_ACTIVE )); then
+        systemctl is-active --quiet "$HY2_SERVICE" || failed=1
+    else
+        if systemctl is-active --quiet "$HY2_SERVICE"; then
+            failed=1
+        fi
+    fi
+
+    if (( failed )); then
+        warn '服务状态未能完整恢复，请检查 systemctl status 和 systemctl is-enabled。'
+        return 1
+    fi
+    success '已恢复部署前的 Hysteria 服务运行状态和开机自启动状态。'
 }
 cleanup_active_stage() {
     if [[ "${DEPLOY_ROLLBACK_PENDING:-0}" == 1 &&
@@ -802,15 +866,7 @@ one_click_deploy() {
         return 1
     fi
 
-    if systemctl is-active --quiet "$HY2_SERVICE"; then
-        was_active=1
-    fi
-    was_enabled="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
-    PREVIOUS_SERVICE_ACTIVE="$was_active"
-    PREVIOUS_SERVICE_ENABLED="$was_enabled"
-    SERVICE_STATE_CAPTURED=1
-    if [[ "$was_enabled" == masked || "$was_enabled" == masked-runtime ]]; then
-        error "服务单元当前状态为 $was_enabled，拒绝在部署时擅自解除屏蔽。"
+    if ! capture_previous_service_state; then
         cleanup_active_stage
         ACTIVE_STAGE=''
         return 1

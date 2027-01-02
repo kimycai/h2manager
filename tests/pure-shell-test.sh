@@ -73,7 +73,7 @@ printf 'ufw|53\n' > "$test_state_file"
 chmod 600 "$test_state_file"
 record_firewall_rule 'firewalld|public|443' "$test_state_file"
 assert_eq '防火墙所有权记录保留旧条目并追加新条目' \
-    "$(printf 'ufw|53\\nfirewalld|public|443')" "$(cat "$test_state_file")"
+    $'ufw|53\nfirewalld|public|443' "$(cat "$test_state_file")"
 [[ "$(stat -c '%a' "$test_state_file")" == 600 ]] || {
     echo '[失败] 防火墙所有权记录权限不是 600' >&2
     exit 1

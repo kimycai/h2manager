@@ -533,17 +533,21 @@ snapshot_deployment_targets() {
     local -a targets=("$target_dir/server.crt" "$target_dir/server.key" "$target_dir/config.yaml")
     local -a names=(server.crt server.key config.yaml)
 
-    [[ -d "$target_dir" && ! -L "$target_dir" ]] || {
-        error "配置目录不存在或不是安全的普通目录：$target_dir"
+    if [[ -L "$target_dir" || ( -e "$target_dir" && ! -d "$target_dir" ) ]]; then
+        error "配置目录不是安全的普通目录：$target_dir"
         return 1
-    }
+    fi
     install -d -m 700 "$stage/rollback" || return 1
-    directory_metadata="$(stat -c '%u:%g:%a' -- "$target_dir")" || return 1
-    printf '%s\n' "$directory_metadata" > "$stage/rollback/.directory-metadata" || return 1
+    if [[ -d "$target_dir" ]]; then
+        directory_metadata="$(stat -c '%u:%g:%a' -- "$target_dir")" || return 1
+        printf '%s\n' "$directory_metadata" > "$stage/rollback/.directory-metadata" || return 1
+    else
+        : > "$stage/rollback/.directory.absent" || return 1
+    fi
 
     for i in 0 1 2; do
-        target="${targets[$i]}"
-        name="${names[$i]}"
+        target="\${targets[$i]}"
+        name="\${names[$i]}"
         if [[ -L "$target" || ( -e "$target" && ! -f "$target" ) ]]; then
             error "目标路径不是普通文件或是符号链接，拒绝覆盖：$target"
             return 1
@@ -577,7 +581,18 @@ rollback_deployment_targets() {
         fi
     done
 
-    if [[ -f "$stage/rollback/.directory-metadata" && ! -L "$stage/rollback/.directory-metadata" ]]; then
+    if [[ -f "$stage/rollback/.directory.absent" && ! -L "$stage/rollback/.directory.absent" ]]; then
+        if [[ -L "$target_dir" || ( -e "$target_dir" && ! -d "$target_dir" ) ]]; then
+            error "回滚时配置目录类型发生变化，拒绝删除：$target_dir"
+            failed=1
+        elif [[ -d "$target_dir" ]]; then
+            if rmdir -- "$target_dir" 2>/dev/null; then
+                success '已移除部署期间新建且现已为空的配置目录。'
+            else
+                warn "配置目录包含未由本次部署管理的其他文件，已保留目录及其内容：$target_dir"
+            fi
+        fi
+    elif [[ -f "$stage/rollback/.directory-metadata" && ! -L "$stage/rollback/.directory-metadata" ]]; then
         IFS=: read -r directory_uid directory_gid directory_mode < "$stage/rollback/.directory-metadata" || failed=1
         if [[ "$directory_uid" =~ ^[0-9]+$ && "$directory_gid" =~ ^[0-9]+$ &&
               "$directory_mode" =~ ^[0-7]{3,4}$ && -d "$target_dir" && ! -L "$target_dir" ]]; then
@@ -893,8 +908,12 @@ one_click_deploy() {
         error "$HY2_CONFIG_DIR 是符号链接，拒绝写入。"
         return 1
     fi
-    install -d -m 750 "$HY2_CONFIG_DIR" || return 1
-    stage="$(mktemp -d "$HY2_CONFIG_DIR/.h2m-deploy.XXXXXX")" || return 1
+    if [[ -L "$H2MP_STATE_DIR" || ( -e "$H2MP_STATE_DIR" && ! -d "$H2MP_STATE_DIR" ) ]]; then
+        error "管理器状态目录不安全：$H2MP_STATE_DIR"
+        return 1
+    fi
+    install -d -o root -g root -m 700 "$H2MP_STATE_DIR" || return 1
+    stage="$(mktemp -d "$H2MP_STATE_DIR/deploy.XXXXXX")" || return 1
     ACTIVE_STAGE="$stage"
     chmod 700 "$stage" || {
         cleanup_active_stage

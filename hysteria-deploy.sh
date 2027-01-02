@@ -39,15 +39,6 @@ if systemctl list-unit-files "$SERVICE" --no-legend 2>/dev/null | grep -q .; the
     die '检测到已有 Hysteria systemd 服务；为避免覆盖现有服务，本脚本只处理全新安装。'
 fi
 
-# Back up any pre-existing configuration before the official installer
-# has a chance to create or replace its example config.
-if [[ -e "$CONFIG_DIR" || -L "$CONFIG_DIR" ]]; then
-    [[ -d "$CONFIG_DIR" && ! -L "$CONFIG_DIR" ]] || die "$CONFIG_DIR 不是普通目录，拒绝覆盖。"
-    BACKUP_DIR="${CONFIG_DIR}.backup.$(date +%Y%m%d-%H%M%S)"
-    cp -a -- "$CONFIG_DIR" "$BACKUP_DIR"
-    log '信息' "原配置已备份至 $BACKUP_DIR"
-fi
-
 PORT="${PORT:-443}"
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || die 'PORT 必须是 1–65535 的端口号。'
 
@@ -72,6 +63,15 @@ if [[ "$SERVER_HOST" == *:* ]]; then
 else
     [[ "$SERVER_HOST" =~ ^[A-Za-z0-9.-]+$ && "$SERVER_HOST" != .* && "$SERVER_HOST" != *. ]] || die '服务器 IP/域名格式无效。'
     URI_HOST="$SERVER_HOST"
+fi
+
+# Back up any pre-existing configuration before the official installer
+# has a chance to create or replace its example config.
+if [[ -e "$CONFIG_DIR" || -L "$CONFIG_DIR" ]]; then
+    [[ -d "$CONFIG_DIR" && ! -L "$CONFIG_DIR" ]] || die "$CONFIG_DIR 不是普通目录，拒绝覆盖。"
+    BACKUP_DIR="${CONFIG_DIR}.backup.$(date +%Y%m%d-%H%M%S)"
+    cp -a -- "$CONFIG_DIR" "$BACKUP_DIR"
+    log '信息' "原配置已备份至 $BACKUP_DIR"
 fi
 
 log '信息' '下载并检查 Hysteria 官方安装器……'

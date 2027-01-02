@@ -30,7 +30,7 @@ source /etc/os-release
 [[ "${ID:-}" == ubuntu && ("${VERSION_ID:-}" == 22.04 || "${VERSION_ID:-}" == 24.04) ]] \
     || die '仅支持 Ubuntu 22.04 LTS / 24.04 LTS。'
 
-for cmd in bash curl openssl systemctl install mktemp chmod chown getent id grep sed cp date mv rmdir; do
+for cmd in bash curl openssl systemctl install mktemp chmod chown getent id grep sed cp date mv rmdir ss; do
     command -v "$cmd" >/dev/null 2>&1 || die "缺少系统命令：$cmd"
 done
 
@@ -50,6 +50,10 @@ fi
 
 PORT="${PORT:-443}"
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || die 'PORT 必须是 1–65535 的端口号。'
+
+if ss -H -lun "sport = :$PORT" 2>/dev/null | grep -q .; then
+    die "UDP $PORT 端口已被占用，请设置其他端口，例如：PORT=8443。"
+fi
 
 SERVER_HOST="${SERVER_HOST:-}"
 if [[ -z "$SERVER_HOST" ]]; then

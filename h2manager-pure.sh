@@ -544,7 +544,10 @@ record_firewall_rule() {
     fi
     chown root:root "$tmp" || { rm -f -- "$tmp"; return 1; }
     chmod 600 "$tmp" || { rm -f -- "$tmp"; return 1; }
-    mv -f -- "$tmp" "$H2MP_FIREWALL_STATE"
+    if ! mv -f -- "$tmp" "$H2MP_FIREWALL_STATE"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
 }
 
 configure_firewall() {
@@ -584,8 +587,15 @@ configure_firewall() {
             error 'UFW 添加规则失败。'
             return 1
         }
-        printf 'ufw|%s\n' "$port" >> "$H2MP_FIREWALL_STATE"
-        chmod 600 "$H2MP_FIREWALL_STATE"
+        if ! record_firewall_rule "ufw|$port"; then
+            error 'UFW 规则已添加，但所有权记录写入失败；正在尝试撤销刚添加的规则。'
+            if ufw --force delete allow "$port/udp" comment 'h2manager-managed' >/dev/null 2>&1; then
+                warn '已撤销本次添加的 UFW 规则。'
+            else
+                warn '无法自动撤销刚添加的 UFW 规则，请手动检查并删除带 h2manager-managed 注释的规则。'
+            fi
+            return 1
+        fi
         success "UFW 已放行 UDP $port，并记录为管理器创建的规则。"
         return 0
     fi
@@ -622,8 +632,17 @@ configure_firewall() {
         error 'firewalld reload 后未能验证 UDP 规则。'
         return 1
     fi
-    printf 'firewalld|%s|%s\n' "$zone" "$port" >> "$H2MP_FIREWALL_STATE"
-    chmod 600 "$H2MP_FIREWALL_STATE"
+    if ! record_firewall_rule "firewalld|$zone|$port"; then
+        error 'firewalld 规则已添加，但所有权记录写入失败；正在尝试撤销刚添加的规则。'
+        if firewall-cmd --zone="$zone" --permanent --remove-port="$port/udp" &&
+           firewall-cmd --reload &&
+           ! firewall-cmd --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
+            warn '已撤销本次添加的 firewalld 规则。'
+        else
+            warn '无法确认 firewalld 规则已撤销，请手动检查对应区域。'
+        fi
+        return 1
+    fi
     success "firewalld 区域 $zone 已放行 UDP $port，并记录管理器所有权。"
 }
 

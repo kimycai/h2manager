@@ -395,16 +395,35 @@ ensure_hysteria_installed() {
 get_service_identity() {
     local user group
     user="$(systemctl show "$HY2_SERVICE" --property=User --value 2>/dev/null || true)"
+    group="$(systemctl show "$HY2_SERVICE" --property=Group --value 2>/dev/null || true)"
+
+    # An empty User/Group means systemd's defaults: root for User, and the
+    # selected user's primary group for Group. Do not ignore an explicit
+    # Group= directive, including when User=root.
     [[ -n "$user" ]] || user=root
-    if [[ "$user" == root ]]; then
-        printf 'root:root'
-        return 0
-    fi
+    [[ "$user" =~ ^[a-zA-Z0-9_.-]+[$]?$ || "$user" =~ ^[0-9]+$ ]] || {
+        error "systemd 服务指定的用户格式不受支持：$user"
+        return 1
+    }
     id "$user" >/dev/null 2>&1 || {
         error "systemd 服务指定的用户不存在：$user"
         return 1
     }
-    group="$(id -gn "$user")" || return 1
+
+    if [[ -z "$group" ]]; then
+        group="$(id -gn "$user")" || {
+            error "无法读取服务用户的主组：$user"
+            return 1
+        }
+    fi
+    [[ "$group" =~ ^[a-zA-Z0-9_.-]+[$]?$ || "$group" =~ ^[0-9]+$ ]] || {
+        error "systemd 服务指定的组格式不受支持：$group"
+        return 1
+    }
+    getent group "$group" >/dev/null 2>&1 || {
+        error "systemd 服务指定的组不存在：$group"
+        return 1
+    }
     printf '%s:%s' "$user" "$group"
 }
 

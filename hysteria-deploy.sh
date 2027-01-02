@@ -174,6 +174,10 @@ configure_hysteria() {
     printf "请输入监听端口 (默认: 443): "
     read port
     port=${port:-443}
+    if [[ ! "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+        printf "${RED}端口必须是 1–65535 之间的整数。${NC}\\n"
+        return 1
+    fi
 
     # 2. TLS 配置
     printf "\n${CYAN}--- TLS 配置 ---${NC}\n"
@@ -246,6 +250,10 @@ configure_hysteria() {
         printf "${RED}密码不能包含双引号或反斜杠，请更换密码。${NC}\\n"
         return 1
     fi
+    auth_config="auth:
+  type: password
+  password: \"$password\""
+
     # 4. Masquerade (注释掉)
     # printf "\n${CYAN}--- 伪装配置 ---${NC}\n"
     # printf "请输入代理伪装 URL (默认: https://bing.com): "
@@ -524,10 +532,6 @@ configure_firewall() {
     }
     printf "${GREEN}验证通过：UDP %s 放行规则已生效。${NC}\n" "$port"
 
-    else
-        printf "${YELLOW}未检测到 netfilter-persistent；规则当前生效，重启后是否保留取决于系统现有持久化机制。${NC}\n"
-        printf "未自动安装软件，也未覆盖任何规则文件。\n"
-    fi
 
     printf "\n${GREEN}最终 INPUT 规则：${NC}\n"
     iptables -L INPUT -n -v --line-numbers

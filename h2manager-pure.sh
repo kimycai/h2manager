@@ -368,32 +368,91 @@ validate_generated_config() {
     success '管理器生成的 YAML 结构和关键字段检查通过。'
 }
 
-install_generated_files() {
-    local stage="$1" identity owner group target
-    identity="$(get_service_identity)" || return 1
-    owner="${identity%%:*}"
-    group="${identity#*:}"
+# Tracks the active deployment staging directory so interruption never leaves
+# generated private keys or credentials behind.
+ACTIVE_STAGE=''
+cleanup_active_stage() {
+    if [[ -n "${ACTIVE_STAGE:-}" && -d "$ACTIVE_STAGE" && ! -L "$ACTIVE_STAGE" ]]; then
+        rm -rf -- "$ACTIVE_STAGE"
+    fi
+}
+trap cleanup_active_stage EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-    for target in "$HY2_TLS_CERT" "$HY2_TLS_KEY" "$HY2_CONFIG_FILE"; do
+snapshot_deployment_targets() {
+    local stage="$1" target name
+    local -a targets=("$HY2_TLS_CERT" "$HY2_TLS_KEY" "$HY2_CONFIG_FILE")
+    local -a names=(server.crt server.key config.yaml)
+    install -d -m 700 "$stage/rollback" || return 1
+    for i in 0 1 2; do
+        target="${targets[$i]}"
+        name="${names[$i]}"
         if [[ -L "$target" || ( -e "$target" && ! -f "$target" ) ]]; then
             error "目标路径不是普通文件或是符号链接，拒绝覆盖：$target"
             return 1
         fi
+        if [[ -e "$target" ]]; then
+            cp -a -- "$target" "$stage/rollback/$name" || return 1
+        else
+            : > "$stage/rollback/.$name.absent" || return 1
+        fi
     done
+}
 
+rollback_deployment_targets() {
+    local stage="$1" target name failed=0
+    local -a targets=("$HY2_TLS_CERT" "$HY2_TLS_KEY" "$HY2_CONFIG_FILE")
+    local -a names=(server.crt server.key config.yaml)
+    for i in 0 1 2; do
+        target="${targets[$i]}"
+        name="${names[$i]}"
+        if [[ -e "$stage/rollback/.$name.absent" ]]; then
+            rm -f -- "$target" || failed=1
+        elif [[ -f "$stage/rollback/$name" && ! -L "$stage/rollback/$name" ]]; then
+            rm -f -- "$target" || failed=1
+            mv -- "$stage/rollback/$name" "$target" || failed=1
+        else
+            error "回滚快照缺失，无法安全恢复：$target"
+            failed=1
+        fi
+    done
+    if (( failed )); then
+        error "文件回滚未能完整完成。请从部署前备份恢复：$H2MP_BACKUP_DIR"
+        return 1
+    fi
+    success '已恢复部署前的证书、私钥和配置文件。'
+}
+
+install_generated_files() {
+    local stage="$1" identity owner group
+    identity="$(get_service_identity)" || return 1
+    owner="${identity%%:*}"
+    group="${identity#*:}"
+
+    snapshot_deployment_targets "$stage" || return 1
     install -d -o root -g "$group" -m 750 "$HY2_CONFIG_DIR" || return 1
     chown root:"$group" "$stage/server.crt" "$stage/server.key" "$stage/config.yaml" || return 1
     chmod 644 "$stage/server.crt" || return 1
     chmod 640 "$stage/server.key" "$stage/config.yaml" || return 1
 
-    # Stage and destination are on the same filesystem; each rename is atomic.
-    mv -f -- "$stage/server.crt" "$HY2_TLS_CERT" || return 1
-    mv -f -- "$stage/server.key" "$HY2_TLS_KEY" || return 1
-    mv -f -- "$stage/config.yaml" "$HY2_CONFIG_FILE" || return 1
+    # Individual renames are atomic; snapshots provide transaction rollback
+    # if any later rename or permission operation fails.
+    if ! mv -f -- "$stage/server.crt" "$HY2_TLS_CERT" ||
+       ! mv -f -- "$stage/server.key" "$HY2_TLS_KEY" ||
+       ! mv -f -- "$stage/config.yaml" "$HY2_CONFIG_FILE"; then
+        error '安装文件时发生错误，正在回滚已替换文件。'
+        rollback_deployment_targets "$stage" || true
+        return 1
+    fi
 
     if [[ "$owner" == root ]]; then
-        chmod 700 "$HY2_CONFIG_DIR" || return 1
-        chmod 600 "$HY2_TLS_KEY" "$HY2_CONFIG_FILE" || return 1
+        if ! chmod 700 "$HY2_CONFIG_DIR" ||
+           ! chmod 600 "$HY2_TLS_KEY" "$HY2_CONFIG_FILE"; then
+            error '设置文件权限失败，正在回滚。'
+            rollback_deployment_targets "$stage" || true
+            return 1
+        fi
     fi
     success '证书、私钥和配置文件已安装到 /etc/hysteria。'
 }
@@ -634,6 +693,7 @@ one_click_deploy() {
     fi
     install -d -m 750 "$HY2_CONFIG_DIR"
     stage="$(mktemp -d "$HY2_CONFIG_DIR/.h2m-deploy.XXXXXX")" || return 1
+    ACTIVE_STAGE="$stage"
     chmod 700 "$stage"
 
     if ! generate_self_signed_certificate "$san_ip" "$stage"; then
@@ -665,9 +725,18 @@ one_click_deploy() {
     printf 'TLS SHA-256 指纹：%s\n' "$fingerprint"
 
     if ! configure_service; then
-        error '配置文件和证书已写入，但服务未能通过启动验证。部署备份仍保留，请检查 systemctl status/journalctl。'
+        error '服务启动验证失败，正在恢复部署前的配置文件。'
+        rollback_deployment_targets "$stage" || true
+        if systemctl is-active --quiet "$HY2_SERVICE"; then
+            systemctl stop "$HY2_SERVICE" >/dev/null 2>&1 || true
+        fi
+        error '配置文件已尝试回滚；部署前完整备份仍保留。请检查 systemctl status/journalctl。'
         return 1
     fi
+
+    # Service validation succeeded; rollback snapshots are no longer needed.
+    rm -rf -- "$stage"
+    ACTIVE_STAGE=''
 
     # Firewall is deliberately last; a firewall failure does not uninstall
     # Hysteria or delete the newly generated configuration and certificates.

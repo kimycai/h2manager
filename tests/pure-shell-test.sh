@@ -324,12 +324,12 @@ if hysteria_service_fragment_present "$unit_test_dir"; then
     echo '[失败] 没有 unit 文件时不应检测为组件存在' >&2
     exit 1
 fi
-printf 'unparseable unit placeholder\\n' > "$SYSTEMCTL_TEST_FRAGMENT"
+printf 'unparseable unit placeholder\\n' > "$unit_test_dir/hysteria-server@.service"
 if ! hysteria_service_fragment_present "$unit_test_dir"; then
-    echo '[失败] systemctl 无法解析但实际存在的 unit 文件必须视为冲突' >&2
+    echo '[失败] systemctl 无法解析但实际存在的模板 unit 文件必须视为冲突' >&2
     exit 1
 fi
-rm -f -- "$SYSTEMCTL_TEST_FRAGMENT"
+rm -f -- "$unit_test_dir/hysteria-server@.service"
 unset -f get_hysteria_fragment_path
 printf '[通过] 无法解析的残留 unit 文件冲突检测\\n'
 

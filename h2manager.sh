@@ -130,6 +130,48 @@ check_hysteria_installed() {
     [[ -x "$HY2_BINARY" ]]
 }
 
+cleanup_hysteria_systemd_residuals() {
+    local wants_dir="/etc/systemd/system/multi-user.target.wants"
+    local link target target_name removed=0 failed=0
+    local -a links=()
+
+    if [[ -d "$wants_dir" ]]; then
+        shopt -s nullglob
+        links=( "$wants_dir/hysteria-server.service" "$wants_dir"/hysteria-server@*.service )
+        shopt -u nullglob
+
+        for link in "${links[@]}"; do
+            [[ -L "$link" ]] || continue
+            target="$(readlink -- "$link")" || { warn "无法读取 systemd 残留链接：$link"; failed=1; continue; }
+            target_name="${target##*/}"
+            case "$target_name" in
+                hysteria-server.service|hysteria-server@.service)
+                    if rm -f -- "$link"; then
+                        info "已清理 Hysteria systemd 启动链接：$link"
+                        ((removed+=1))
+                    else
+                        error "无法清理 Hysteria systemd 启动链接：$link"
+                        failed=1
+                    fi
+                    ;;
+                *)
+                    warn "发现名称匹配但目标不属于 Hysteria 官方单元的链接，保留不动：$link -> $target"
+                    ;;
+            esac
+        done
+    fi
+
+    if ! systemctl daemon-reload; then
+        error "systemd daemon-reload 执行失败。"
+        failed=1
+    fi
+
+    if (( removed == 0 )); then
+        info "未发现需要清理的 Hysteria 开机启动链接。"
+    fi
+    (( failed == 0 ))
+}
+
 check_hysteria_config() {
     [[ -s "$HY2_CONFIG_FILE" ]]
 }
@@ -271,8 +313,19 @@ uninstall_hysteria() {
         return 1
     fi
 
-    success 'Hysteria 二进制及官方服务文件已按官方卸载流程处理。'
-    info '配置目录未删除；如需清理，请在确认备份后手动处理。'
+    if ! cleanup_hysteria_systemd_residuals; then
+        error 'Hysteria 程序已卸载，但 systemd 残留清理未全部完成，请检查上方提示。'
+        return 1
+    fi
+
+    success 'Hysteria 二进制、官方服务文件及开机启动残留已处理。'
+    if [[ -d "$HY2_CONFIG_DIR" ]]; then
+        info "配置目录仍予以保留：$HY2_CONFIG_DIR（卸载前备份已保存）。"
+    fi
+    if getent passwd hysteria >/dev/null 2>&1; then
+        info '系统用户 hysteria 仍予以保留，避免误删其他文件或服务依赖的账户。'
+        info '如确认不再需要，可在核对文件归属后手动执行：userdel -r hysteria'
+    fi
 }
 ensure_service_prerequisites() {
     if ! check_hysteria_installed; then
@@ -2021,7 +2074,7 @@ main() {
             2) manager_upgrade_from_github; pause ;;
             3) manager_uninstall; pause ;;
             4) install_or_upgrade_hysteria; pause ;;
-            5) uninstall_hysteria; pause ;;
+            5) uninstall_hysteria || warn 'Hysteria 卸载流程未完全完成；管理器保持运行。'; pause ;;
             6) start_hysteria_service; pause ;;
             7) stop_hysteria_service; pause ;;
             8) restart_hysteria_service; pause ;;

@@ -132,7 +132,7 @@ get_certificate_fingerprint() {
     printf '%s' "${output^^}"
 }
 
-configure_hysteria() {
+configure_hysteria_impl() {
     mkdir -p /etc/hysteria
     CONFIG_FILE="/etc/hysteria/config.yaml"
     
@@ -201,7 +201,8 @@ configure_hysteria() {
     # 3. 认证配置
     printf "\n${CYAN}--- 认证配置 ---${NC}\n"
     printf "请输入认证密码 (留空自动生成随机密码): "
-    read password
+    read -r -s password
+    printf "\\n"
     if [ -z "$password" ]; then
         password=$(generate_random_password)
         printf "${GREEN}生成的密码: ${password}${NC}\n"
@@ -267,10 +268,53 @@ EOF
             printf "请先选择菜单 10 配置本机防火墙，并确认 OCI 云端 UDP 端口已放行；最后选择菜单 9 生成客户端链接。\\n"
         else
             printf "${RED}服务重启或检查失败，未生成客户端链接。${NC}\n"
+            return 1
         fi
     fi
     printf "按回车键返回菜单..."
     read dummy
+}
+
+# 配置向导外层事务保护：失败时恢复整个 /etc/hysteria 原状。
+configure_hysteria() {
+    local backup_dir had_dir=0 was_active=0 rc=0
+    [[ ! -L /etc/hysteria ]] || { printf "${RED}/etc/hysteria 是符号链接，拒绝继续。${NC}\\n"; return 1; }
+    systemctl is-active --quiet hysteria-server.service && was_active=1
+    backup_dir="$(mktemp -d /var/tmp/hysteria-config-rollback.XXXXXX)" || return 1
+    chmod 700 "$backup_dir"
+    if [[ -d /etc/hysteria ]]; then
+        had_dir=1
+        if ! cp -a /etc/hysteria/. "$backup_dir/"; then
+            rm -rf "$backup_dir"
+            printf "${RED}配置备份失败，未执行配置向导。${NC}\\n"
+            return 1
+        fi
+    fi
+
+    configure_hysteria_impl
+    rc=$?
+    if (( rc != 0 )); then
+        if (( had_dir )); then
+            if ! rm -rf /etc/hysteria || ! install -d -o root -g root -m 755 /etc/hysteria ||
+               ! cp -a "$backup_dir/." /etc/hysteria/; then
+                printf "${RED}严重警告：配置失败且自动恢复未完成，备份保留于 %s${NC}\\n" "$backup_dir"
+                return 1
+            fi
+        else
+            rm -rf /etc/hysteria
+        fi
+        if (( was_active )); then
+            systemctl restart hysteria-server.service || {
+                printf "${RED}旧配置文件已恢复，但旧服务重启失败；请检查 systemctl status。${NC}\\n"
+                printf "备份保留于：%s\\n" "$backup_dir"
+                return 1
+            }
+        fi
+        rm -rf "$backup_dir"
+        return "$rc"
+    fi
+    rm -rf "$backup_dir"
+    return 0
 }
 
 # 查看证书信息
@@ -363,9 +407,19 @@ generate_client_link() {
     current_date=$(date +%Y%m%d)
     client_link="hysteria2://${encoded_password}@${public_ip}:${listen_port}?sni=${encoded_sni}&insecure=0&allowInsecure=0&pinSHA256=${encoded_fingerprint}#Hysteria-${current_date}"
 
-    systemctl is-active --quiet hysteria-server || {
+    systemctl is-active --quiet hysteria-server.service || {
         printf "${RED}服务未处于 active 状态，禁止输出客户端链接。${NC}\\n"; return 1;
     }
+    local service_started service_epoch config_mtime cert_mtime key_mtime
+    service_started="$(systemctl show -p ExecMainStartTimestamp --value hysteria-server.service 2>/dev/null)"
+    service_epoch="$(date -d "$service_started" +%s 2>/dev/null)" || service_epoch=0
+    config_mtime="$(stat -c %Y "$config_file" 2>/dev/null)" || config_mtime=0
+    cert_mtime="$(stat -c %Y "$cert_file" 2>/dev/null)" || cert_mtime=0
+    key_mtime="$(stat -c %Y "$key_file" 2>/dev/null)" || key_mtime=0
+    if (( service_epoch == 0 || config_mtime > service_epoch || cert_mtime > service_epoch || key_mtime > service_epoch )); then
+        printf "${RED}配置或证书可能晚于当前服务启动时间；请先重启服务并确认 active，再生成链接。${NC}\\n"
+        return 1
+    fi
 
     printf "\\n${CYAN}=================================${NC}\\n"
     printf "${GREEN}客户端连接链接:${NC}\\n%s\\n" "$client_link"
@@ -467,7 +521,7 @@ configure_firewall() {
     if iptables -C INPUT -p udp --dport "$port" -j ACCEPT >/dev/null 2>&1; then
         printf "${GREEN}UDP %s 放行规则已存在，无需重复添加。${NC}\n" "$port"
     else
-        reject_line=$(iptables -L INPUT -n --line-numbers | awk '$2 == "REJECT" {print $1; exit}')
+        reject_line=$(iptables -L INPUT -n --line-numbers | awk '$2 == "DROP" || $2 == "REJECT" {print $1; exit}')
         if [ -n "$reject_line" ]; then
             iptables -I INPUT "$reject_line" -p udp --dport "$port" -j ACCEPT || {
                 printf "${RED}添加规则失败；未清空或重置任何现有规则。${NC}\n"

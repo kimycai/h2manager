@@ -179,64 +179,48 @@ configure_hysteria() {
         return 1
     fi
 
-    # 2. TLS 配置
-    printf "\n${CYAN}--- TLS 配置 ---${NC}\n"
-    printf "选择证书选项:\n"
-    printf "1) 自动生成自签证书 (例如: kimyfly.com)\n"
-    printf "2) 提供现有证书文件\n"
-    printf "选择 (默认: 1): "
-    read cert_choice
-    cert_choice=${cert_choice:-1}
-    
-    if [ "$cert_choice" = "1" ]; then
-        printf "请输入自签证书的域名 (例如: kimyfly.com): "
-        read self_domain
-        self_domain=${self_domain:-kimyfly.com}
-        printf "请输入客户端 SNI (默认: bing.com): "
-        read link_sni
-        link_sni=${link_sni:-bing.com}
-        if [[ ! "$link_sni" =~ ^[A-Za-z0-9.-]+$ ]]; then
-            printf "${RED}SNI 格式无效。${NC}\n"; return 1
-        fi
-        printf "${YELLOW}正在为 $self_domain 生成自签证书...${NC}\n"
-        
-        cert_path="/etc/hysteria/server.crt"
-        key_path="/etc/hysteria/server.key"
-        
-        # 创建私钥
-        openssl genrsa -out "$key_path" 2048 2>/dev/null
-        
-        # 创建带 subjectAltName 的自签证书
-        openssl req -new -x509 -days 3650 -key "$key_path" -out "$cert_path" \
-            -subj "/CN=$self_domain" \
-            -addext "subjectAltName=DNS:$self_domain,DNS:*.$self_domain,DNS:$link_sni" 2>/dev/null
-            
-        printf "${GREEN}证书已生成: $cert_path${NC}\n"
-        tls_config="tls:
-  cert: \"$cert_path\"
-  key: \"$key_path\"
-  sniGuard: dns-san"
-    else
-        printf "请输入证书文件路径 (/path/to/cert.crt): "
-        read cert_path
-        printf "请输入私钥文件路径 (/path/to/key.key): "
-        read key_path
-        printf "请输入 SNI (服务器名称指示，可选): "
-        read sni
-        
-        if [ -n "$sni" ]; then
-            tls_config="tls:
-  cert: \"$cert_path\"
-  key: \"$key_path\"
-  sni: $sni
-  sniGuard: dns-san"
-        else
-            tls_config="tls:
-  cert: \"$cert_path\"
-  key: \"$key_path\"
-  sniGuard: dns-san"
-        fi
+    # 2. TLS 配置：首期仅支持管理器生成的自签证书
+    printf "\\n${CYAN}--- TLS 配置 ---${NC}\\n"
+    printf "请输入证书域名（仅用于证书 SAN，默认: localhost）: "
+    read -r self_domain
+    self_domain=${self_domain:-localhost}
+    if [[ ! "$self_domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
+        printf "${RED}证书域名格式无效。\\n"
+        return 1
     fi
+
+    printf "请输入客户端 SNI（默认: bing.com）: "
+    read -r link_sni
+    link_sni=${link_sni:-bing.com}
+    if [[ ! "$link_sni" =~ ^[A-Za-z0-9.-]+$ ]]; then
+        printf "${RED}SNI 格式无效。\\n"
+        return 1
+    fi
+
+    cert_path="/etc/hysteria/server.crt"
+    key_path="/etc/hysteria/server.key"
+    local cert_tmp key_tmp
+    cert_tmp=$(mktemp /etc/hysteria/server.crt.XXXXXX) || return 1
+    key_tmp=$(mktemp /etc/hysteria/server.key.XXXXXX) || { rm -f "$cert_tmp"; return 1; }
+    chmod 600 "$key_tmp"
+    if ! openssl genrsa -out "$key_tmp" 2048 2>/dev/null ||
+       ! openssl req -new -x509 -days 3650 -key "$key_tmp" -out "$cert_tmp" \\
+           -subj "/CN=$self_domain" \\
+           -addext "subjectAltName=DNS:$self_domain,DNS:*.$self_domain,DNS:$link_sni" 2>/dev/null; then
+        rm -f "$cert_tmp" "$key_tmp"
+        printf "${RED}自签证书生成失败，未覆盖现有证书。\\n"
+        return 1
+    fi
+    chmod 644 "$cert_tmp"
+    mv -f "$cert_tmp" "$cert_path" && mv -f "$key_tmp" "$key_path" || {
+        rm -f "$cert_tmp" "$key_tmp"
+        printf "${RED}安装新证书或私钥失败。\\n"
+        return 1
+    }
+    tls_config="tls:
+  cert: \"$cert_path\"
+  key: \"$key_path\"
+  sniGuard: dns-san"
 
     # 3. 认证配置
     printf "\n${CYAN}--- 认证配置 ---${NC}\n"

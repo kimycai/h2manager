@@ -220,19 +220,15 @@ get_hysteria_fragment_path() {
     printf '%s' "$fragment"
 }
 
-validate_hysteria_service_unit() {
-    local fragment resolved unit_dir allowed_dir expected_exec
-    fragment="$(get_hysteria_fragment_path)" || {
-        error "无法取得 $HY2_SERVICE 的 systemd FragmentPath，或服务单元已被屏蔽。"
-        return 1
-    }
+validate_hysteria_unit_file() {
+    local fragment="$1" resolved unit_dir allowed_dir=0 expected_exec
+    shift
     [[ "$fragment" == /* && -f "$fragment" && ! -L "$fragment" ]] || {
         error "服务单元路径不是受支持的普通文件：$fragment"
         return 1
     }
     resolved="$(readlink -f -- "$fragment")" || return 1
-    allowed_dir=0
-    for unit_dir in /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+    for unit_dir in "$@"; do
         if [[ -d "$unit_dir" ]]; then
             unit_dir="$(readlink -f -- "$unit_dir")" || return 1
             [[ "$resolved" == "$unit_dir/hysteria-server.service" ]] && allowed_dir=1
@@ -255,6 +251,16 @@ validate_hysteria_service_unit() {
         error '服务单元缺少 [Install] 段。'
         return 1
     }
+}
+
+validate_hysteria_service_unit() {
+    local fragment
+    fragment="$(get_hysteria_fragment_path)" || {
+        error "无法取得 $HY2_SERVICE 的 systemd FragmentPath，或服务单元已被屏蔽。"
+        return 1
+    }
+    validate_hysteria_unit_file "$fragment" \
+        /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system
 }
 
 # Return codes: 0 = both components exist, 2 = neither exists, 1 = partial state.

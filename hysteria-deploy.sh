@@ -54,90 +54,58 @@ show_menu() {
 
 # 创建 systemd 服务文件
 create_systemd_service() {
-    local service_file="/etc/systemd/system/hysteria-server.service"
-    
-    printf "${CYAN}Creating systemd service file...${NC}\n"
-    
-    # 创建正确的服务文件
-    cat > "$service_file" << 'EOF'
-[Unit]
-Description=Hysteria Server Service
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/hysteria server --config /etc/hysteria/config.yaml
-Restart=always
-RestartSec=3
-User=root
-WorkingDirectory=/tmp
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    
-    # 设置正确的权限
-    chmod 644 "$service_file"
-    
-    # 重新加载 systemd
-    systemctl daemon-reload
-    
-    printf "${GREEN}Systemd service file created: $service_file${NC}\n"
+    # systemd unit 由 Hysteria 官方安装器维护；管理器不得覆盖。
+    systemctl cat hysteria-server.service >/dev/null 2>&1
 }
 
 # 安装 Hysteria 2 服务器
 install_hysteria() {
-    printf "${GREEN}开始官方 Hysteria 2 安装...${NC}\n"
-    
-    # 执行官方安装脚本
-    curl -fsSL https://get.hy2.sh/ | bash
-    
-    # 检查安装是否成功
-    if [ $? -eq 0 ] && [ -f "/usr/local/bin/hysteria" ]; then
-        printf "${GREEN}安装完成.${NC}\n"
-        
-        # 创建正确的 systemd 服务文件
-        create_systemd_service
-        
-        # 启用并启动服务
-        systemctl enable hysteria-server
-        systemctl start hysteria-server
-        
-        printf "${GREEN}Hysteria 2 服务已启用并启动.${NC}\n"
-    else
-        printf "${RED}安装失败或未找到 hysteria 二进制文件.${NC}\n"
-        printf "按回车键返回菜单..."
-        read dummy
+    local installer
+    printf "\${GREEN}开始通过官方安装器安装/升级 Hysteria 2...\${NC}\n"
+    installer=$(mktemp) || return 1
+    if ! curl -fsSL https://get.hy2.sh/ -o "$installer"; then
+        rm -f "$installer"
+        printf "\${RED}无法下载 Hysteria 官方安装器。\${NC}\n"
+        read -r -p "按回车键返回菜单..."
         return 1
     fi
-    
-    printf "按回车键返回菜单..."
-    read dummy
+    if bash "$installer"; then
+        printf "\${GREEN}官方安装器执行完成。\${NC}\n"
+        printf "接下来选择菜单 3 配置服务端；配置完成后再启动服务。\n"
+    else
+        printf "\${RED}Hysteria 官方安装器执行失败。\${NC}\n"
+        rm -f "$installer"
+        read -r -p "按回车键返回菜单..."
+        return 1
+    fi
+    rm -f "$installer"
+    read -r -p "按回车键返回菜单..."
 }
 
 uninstall_hysteria() {
-    printf "${YELLOW}警告: 这将从系统中移除 Hysteria 2.${NC}\n"
-    printf "确定要继续吗? [y/N]: "
-    read confirm
-    if [ "$confirm" = "y" ] || [ "$confirm" = "Y" ]; then
-        systemctl stop hysteria-server
-        systemctl disable hysteria-server
-        rm -f /etc/systemd/system/hysteria-server.service
-        rm -f /etc/systemd/system/hysteria-server@.service
-        systemctl daemon-reload
-        rm -f /usr/local/bin/hysteria
-        printf "是否要移除配置文件 (/etc/hysteria)? [y/N]: "
-        read rm_config
-        if [ "$rm_config" = "y" ] || [ "$rm_config" = "Y" ]; then
-            rm -rf /etc/hysteria
-            printf "${GREEN}配置文件已移除.${NC}\n"
-        fi
-        printf "${GREEN}Hysteria 2 卸载成功.${NC}\n"
-    else
-        printf "${GREEN}卸载已取消.${NC}\n"
+    printf "\${YELLOW}警告：将调用 Hysteria 官方安装器移除程序和 systemd 服务。\${NC}\n"
+    printf "管理器配置、证书和私钥将默认保留在 /etc/hysteria。\n"
+    read -r -p "确定继续卸载 Hysteria 2？[y/N]: " confirm
+    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+        printf "\${YELLOW}已取消卸载。\${NC}\n"
+        read -r -p "按回车键返回菜单..."
+        return 0
     fi
-    printf "按回车键返回菜单..."
-    read dummy
+    local installer
+    installer=$(mktemp) || return 1
+    if ! curl -fsSL https://get.hy2.sh/ -o "$installer"; then
+        rm -f "$installer"
+        printf "\${RED}无法下载 Hysteria 官方安装器。\${NC}\n"
+        read -r -p "按回车键返回菜单..."
+        return 1
+    fi
+    if bash "$installer" --remove; then
+        printf "\${GREEN}Hysteria 程序及官方服务已卸载；配置和证书保留。\${NC}\n"
+    else
+        printf "\${RED}官方卸载程序执行失败。\${NC}\n"
+    fi
+    rm -f "$installer"
+    read -r -p "按回车键返回菜单..."
 }
 
 generate_random_password() {
@@ -212,6 +180,14 @@ configure_hysteria() {
         return 1
     fi
     chmod 644 "$cert_tmp"
+    if id hysteria >/dev/null 2>&1; then
+        chown hysteria:hysteria "$key_tmp" || { rm -f "$cert_tmp" "$key_tmp"; return 1; }
+        chmod 640 "$key_tmp"
+    else
+        rm -f "$cert_tmp" "$key_tmp"
+        printf "\${RED}未找到官方服务用户 hysteria，拒绝安装私钥。\\n"
+        return 1
+    fi
     mv -f "$cert_tmp" "$cert_path" && mv -f "$key_tmp" "$key_path" || {
         rm -f "$cert_tmp" "$key_tmp"
         printf "${RED}安装新证书或私钥失败。\\n"
@@ -267,20 +243,11 @@ EOF
     printf '%s' "$link_sni" > /etc/hysteria/client-sni
     chmod 600 /etc/hysteria/client-sni
 
-    # 确保 systemd 服务文件存在且正确
-    printf "${YELLOW}正在检查 systemd 服务文件...${NC}\n"
-    if [ ! -f "/etc/systemd/system/hysteria-server.service" ]; then
-        printf "${YELLOW}正在创建 systemd 服务文件...${NC}\n"
-        create_systemd_service
-    else
-        # 检查现有服务文件是否正确
-        if ! grep -q "WorkingDirectory=/tmp" "/etc/systemd/system/hysteria-server.service" || \
-           ! grep -q "User=root" "/etc/systemd/system/hysteria-server.service"; then
-            printf "${YELLOW}正在修复 systemd 服务文件...${NC}\n"
-            create_systemd_service
-        else
-            printf "${GREEN}Systemd 服务文件正确.${NC}\n"
-        fi
+    # 仅检查官方安装器创建的服务单元，不自行创建或覆盖。
+    if ! create_systemd_service; then
+        printf "\${RED}官方服务单元不存在，无法继续启动。\${NC}\n"
+        read -r -p "按回车键返回菜单..."
+        return 1
     fi
 
     printf "是否现在重启 hysteria-server 以应用更改? [Y/n]: "

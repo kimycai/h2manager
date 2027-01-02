@@ -279,10 +279,10 @@ systemctl() {
             case "${2:-}" in
                 "$HY2_SERVICE")
                     case "${3:-}" in
-                        --property=FragmentPath|--property=FragmentPath --value)
+                        --property=FragmentPath)
                             printf '%s\\n' "$SYSTEMCTL_TEST_FRAGMENT"
                             ;;
-                        --property=User|--property=User --value)
+                        --property=User)
                             printf 'hysteria\\n'
                             ;;
                         *) return 1 ;;

@@ -34,7 +34,7 @@ show_menu() {
     printf "0. 退出\n"
     printf "${CYAN}=================================${NC}\n"
     printf "请输入选择: "
-    read choice
+    read -r choice
     case $choice in
         1) install_hysteria ;;
         2) uninstall_hysteria ;;
@@ -219,7 +219,7 @@ configure_hysteria_impl() {
     
     # 1. 端口
     printf "请输入监听端口 (默认: 443): "
-    read port
+    read -r port
     port=${port:-443}
     if [[ ! "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
         printf "${RED}端口必须是 1–65535 之间的整数。${NC}\\n"
@@ -297,7 +297,7 @@ configure_hysteria_impl() {
     # 4. Masquerade (注释掉)
     # printf "\n${CYAN}--- 伪装配置 ---${NC}\n"
     # printf "请输入代理伪装 URL (默认: https://bing.com): "
-    # read masq_url
+    # read -r masq_url
     # masq_url=${masq_url:-https://bing.com}
 
     # 生成配置
@@ -339,7 +339,7 @@ EOF
     fi
 
     printf "是否现在重启 hysteria-server 以应用更改? [Y/n]: "
-    read restart_choice
+    read -r restart_choice
     restart_choice=${restart_choice:-Y}
     if [ "$restart_choice" = "y" ] || [ "$restart_choice" = "Y" ]; then
         if systemctl restart hysteria-server && systemctl is-active --quiet hysteria-server; then
@@ -351,7 +351,7 @@ EOF
         fi
     fi
     printf "按回车键返回菜单..."
-    read dummy
+    read -r dummy
 }
 
 # 配置向导外层事务保护：失败时恢复整个 /etc/hysteria 原状。
@@ -405,7 +405,7 @@ view_certificate() {
         printf "${RED}证书文件未找到: $cert_file${NC}\n"
         printf "${YELLOW}请先运行配置向导.${NC}\n"
         printf "按回车键返回菜单..."
-        read dummy
+        read -r dummy
         return 1
     fi
     
@@ -413,7 +413,7 @@ view_certificate() {
     cat "$cert_file"
     printf "\n"
     printf "按回车键返回菜单..."
-    read dummy
+    read -r dummy
 }
 
 # 生成客户端链接

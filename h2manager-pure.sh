@@ -210,6 +210,53 @@ backup_hysteria_directory() {
     fi
 }
 
+# The official installer writes hysteria-server.service into a systemd unit
+# directory. Do not accept aliases, masked units, drop-in-only units, or
+# arbitrary third-party units merely because "systemctl cat" succeeds.
+get_hysteria_fragment_path() {
+    local fragment
+    fragment="$(systemctl show "$HY2_SERVICE" --property=FragmentPath --value 2>/dev/null)" || return 1
+    [[ -n "$fragment" && "$fragment" != /dev/null ]] || return 1
+    printf '%s' "$fragment"
+}
+
+validate_hysteria_service_unit() {
+    local fragment resolved unit_dir allowed_dir expected_exec
+    fragment="$(get_hysteria_fragment_path)" || {
+        error "无法取得 $HY2_SERVICE 的 systemd FragmentPath，或服务单元已被屏蔽。"
+        return 1
+    }
+    [[ "$fragment" == /* && -f "$fragment" && ! -L "$fragment" ]] || {
+        error "服务单元路径不是受支持的普通文件：$fragment"
+        return 1
+    }
+    resolved="$(readlink -f -- "$fragment")" || return 1
+    allowed_dir=0
+    for unit_dir in /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+        if [[ -d "$unit_dir" ]]; then
+            unit_dir="$(readlink -f -- "$unit_dir")" || return 1
+            [[ "$resolved" == "$unit_dir/hysteria-server.service" ]] && allowed_dir=1
+        fi
+    done
+    (( allowed_dir == 1 )) || {
+        error "服务单元不在受支持的 systemd 系统单元目录中：$resolved"
+        return 1
+    }
+    expected_exec="ExecStart=$HY2_BINARY server --config $HY2_CONFIG_FILE"
+    grep -Fxq "$expected_exec" "$fragment" || {
+        error '服务单元 ExecStart 与管理器支持的官方 Hysteria 服务定义不一致。'
+        return 1
+    }
+    grep -Fxq '[Service]' "$fragment" || {
+        error '服务单元缺少 [Service] 段。'
+        return 1
+    }
+    grep -Fxq '[Install]' "$fragment" || {
+        error '服务单元缺少 [Install] 段。'
+        return 1
+    }
+}
+
 # Return codes: 0 = both components exist, 2 = neither exists, 1 = partial state.
 validate_hysteria_component_state() {
     local binary_present="$1" service_present="$2"
@@ -234,8 +281,8 @@ validate_hysteria_component_state() {
 
 report_hysteria_installer_state() {
     local binary_present=0 service_present=0
-    [[ -x "$HY2_BINARY" ]] && binary_present=1
-    systemctl cat "$HY2_SERVICE" >/dev/null 2>&1 && service_present=1
+    [[ -e "$HY2_BINARY" || -L "$HY2_BINARY" ]] && binary_present=1
+    get_hysteria_fragment_path >/dev/null 2>&1 && service_present=1
     warn "安装器结束后的状态：二进制=$([[ "$binary_present" == 1 ]] && printf '存在' || printf '缺失')；服务单元=$([[ "$service_present" == 1 ]] && printf '存在' || printf '缺失')。"
     if [[ -e "$HY2_CONFIG_DIR" ]]; then
         warn "配置目录当前存在：$HY2_CONFIG_DIR；请勿在未核对备份前手动覆盖或删除。"
@@ -244,18 +291,15 @@ report_hysteria_installer_state() {
 }
 
 verify_hysteria_installation() {
-    [[ -x "$HY2_BINARY" ]] || {
-        error "官方安装器执行结束，但未发现可执行文件：$HY2_BINARY"
+    [[ -f "$HY2_BINARY" && -x "$HY2_BINARY" && ! -L "$HY2_BINARY" ]] || {
+        error "Hysteria 二进制缺失、不可执行或为符号链接：$HY2_BINARY"
         return 1
     }
     "$HY2_BINARY" version >/dev/null 2>&1 || {
         error 'Hysteria 二进制存在，但 version 命令执行失败，安装结果不可信。'
         return 1
     }
-    systemctl cat "$HY2_SERVICE" >/dev/null 2>&1 || {
-        error "官方安装器执行结束，但未发现服务单元：$HY2_SERVICE"
-        return 1
-    }
+    validate_hysteria_service_unit || return 1
     get_service_identity >/dev/null || {
         error '官方服务单元存在，但服务运行用户无法确认。'
         return 1
@@ -297,11 +341,15 @@ download_and_install_hysteria() {
 
 ensure_hysteria_installed() {
     local binary_present=0 service_present=0 state_rc
-    [[ -x "$HY2_BINARY" ]] && binary_present=1
-    systemctl cat "$HY2_SERVICE" >/dev/null 2>&1 && service_present=1
+    [[ -e "$HY2_BINARY" || -L "$HY2_BINARY" ]] && binary_present=1
+    get_hysteria_fragment_path >/dev/null 2>&1 && service_present=1
 
     if validate_hysteria_component_state "$binary_present" "$service_present"; then
-        info '检测到 Hysteria 二进制和官方服务单元，跳过安装及升级。'
+        verify_hysteria_installation || {
+            error '检测到已有组件，但未通过完整性验证；拒绝继续部署。'
+            return 1
+        }
+        info '检测到有效的 Hysteria 二进制和受支持的 systemd 服务单元，跳过安装及升级。'
         return 0
     else
         state_rc=$?

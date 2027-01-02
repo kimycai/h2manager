@@ -470,6 +470,10 @@ generate_client_link() {
         sni="bing.com"
     fi
     [[ "$sni" =~ ^[A-Za-z0-9.-]+$ ]] || { printf "${RED}SNI 格式无效。${NC}\\n"; return 1; }
+    openssl x509 -in "$cert_file" -noout -checkhost "$sni" >/dev/null 2>&1 || {
+        printf "${RED}证书 SAN/CN 不包含当前 SNI：%s，拒绝生成客户端链接。${NC}\\n" "$sni"
+        return 1
+    }
 
     printf "${YELLOW}正在获取公网 IPv4 地址...${NC}\\n"
     public_ip=$(curl -4 -fsS --max-time 10 https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]')
@@ -491,6 +495,10 @@ generate_client_link() {
     systemctl is-active --quiet hysteria-server.service || {
         printf "${RED}服务未处于 active 状态，禁止输出客户端链接。${NC}\\n"; return 1;
     }
+    if ! command -v ss >/dev/null 2>&1 || ! ss -H -lun "sport = :$listen_port" 2>/dev/null | grep -q .; then
+        printf "${RED}服务虽然处于 active，但未检测到 UDP %s 监听，拒绝生成客户端链接。${NC}\\n" "$listen_port"
+        return 1
+    fi
     local service_started service_epoch config_mtime cert_mtime key_mtime
     service_started="$(systemctl show -p ExecMainStartTimestamp --value hysteria-server.service 2>/dev/null)"
     service_epoch="$(date -d "$service_started" +%s 2>/dev/null)" || service_epoch=0

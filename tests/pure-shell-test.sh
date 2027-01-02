@@ -63,4 +63,21 @@ encoded_fingerprint="$(percent_encode "$fingerprint")"
     exit 1
 }
 printf '[通过] SHA-256 证书指纹读取及 URI 编码\n'
+
+# Firewall ownership records must preserve prior entries and use the atomic
+# replacement helper rather than direct append operations.
+H2MP_STATE_DIR="$tmp_dir/state"
+H2MP_FIREWALL_STATE="$H2MP_STATE_DIR/firewall-managed.rules"
+install -d -m 700 "$H2MP_STATE_DIR"
+printf 'ufw|53\n' > "$H2MP_FIREWALL_STATE"
+chmod 600 "$H2MP_FIREWALL_STATE"
+record_firewall_rule 'firewalld|public|443'
+assert_eq '防火墙所有权记录保留旧条目并追加新条目' \
+    
+ufw|53\nfirewalld|public|443' "$(cat "$H2MP_FIREWALL_STATE")"
+[[ "$(stat -c '%a' "$H2MP_FIREWALL_STATE")" == 600 ]] || {
+    echo '[失败] 防火墙所有权记录权限不是 600' >&2
+    exit 1
+}
+printf '[通过] 防火墙所有权记录原子替换及权限检查\n'
 echo '全部纯 Shell 单元测试通过。'

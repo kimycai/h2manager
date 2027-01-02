@@ -327,8 +327,8 @@ get_hysteria_fragment_path() {
 }
 verify_hysteria_installation() { (( MOCK_VERIFY_CALLS += 1 )); }
 download_and_install_hysteria() { (( MOCK_INSTALL_CALLS += 1 )); }
-if ensure_hysteria_installed; then
-    echo '[失败] 二进制缺失且 unit 缺失时不应跳过安装器' >&2
+if ! ensure_hysteria_installed; then
+    echo '[失败] 全新状态应调用官方安装器' >&2
     exit 1
 fi
 assert_eq '全新状态不会误判为已安装' '0' "$MOCK_VERIFY_CALLS"

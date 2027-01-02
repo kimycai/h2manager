@@ -1,0 +1,37 @@
+name: Pure Shell checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'h2manager-pure.sh'
+      - 'tests/pure-shell-test.sh'
+      - '.github/workflows/pure-shell-check.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'h2manager-pure.sh'
+      - 'tests/pure-shell-test.sh'
+      - '.github/workflows/pure-shell-check.yml'
+
+jobs:
+  shell-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bash syntax check
+        run: |
+          bash -n h2manager-pure.sh
+          bash -n tests/pure-shell-test.sh
+      - name: Pure Shell unit tests
+        run: bash tests/pure-shell-test.sh
+      - name: Reject Python/YAML runtime dependencies
+        run: |
+          if grep -nE '(^|[;&|[:space:]])(python3?|pip)([[:space:]]|$)' h2manager-pure.sh; then
+            echo 'Unexpected Python/pip runtime dependency found.' >&2
+            exit 1
+          fi

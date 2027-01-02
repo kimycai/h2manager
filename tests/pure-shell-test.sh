@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../h2manager-pure.sh
+source "$ROOT_DIR/h2manager-pure.sh"
+
+assert_ok() {
+    local label="$1"
+    shift
+    if "$@"; then
+        printf '[通过] %s\n' "$label"
+    else
+        printf '[失败] %s\n' "$label" >&2
+        exit 1
+    fi
+}
+
+assert_eq() {
+    local label="$1" expected="$2" actual="$3"
+    if [[ "$expected" == "$actual" ]]; then
+        printf '[通过] %s\n' "$label"
+    else
+        printf '[失败] %s：期望 <%s>，实际 <%s>\n' "$label" "$expected" "$actual" >&2
+        exit 1
+    fi
+}
+
+assert_ok '有效端口 443' validate_port 443
+if validate_port 0; then echo '[失败] 端口 0 不应通过' >&2; exit 1; fi
+if validate_port 65536; then echo '[失败] 端口 65536 不应通过' >&2; exit 1; fi
+assert_ok '默认监听地址' validate_listen_address ':443'
+assert_ok 'IPv4 监听地址' validate_listen_address '0.0.0.0:8443'
+assert_ok 'IPv6 监听地址' validate_listen_address '[::]:443'
+if validate_listen_address 'example.com:443'; then echo '[失败] 不支持的监听地址不应通过' >&2; exit 1; fi
+assert_ok '有效 IPv4 SAN' validate_san_ip '203.0.113.10'
+assert_ok '有效 IPv6 SAN' validate_san_ip '2001:db8::10'
+if validate_san_ip '999.1.1.1'; then echo '[失败] 无效 IPv4 SAN 不应通过' >&2; exit 1; fi
+assert_ok '域名连接地址' validate_server_host 'node.example.com'
+assert_ok 'IPv6 连接地址' validate_server_host '2001:db8::10'
+if validate_server_host 'bad host.example'; then echo '[失败] 含空格主机名不应通过' >&2; exit 1; fi
+assert_eq 'YAML 单引号转义' "'abc''def'" "$(yaml_quote_single "abc'def")"
+assert_eq 'URI 百分号编码' 'A%20b%40c%3A' "$(percent_encode 'A b@c:')"
+password="$(generate_random_password)"
+[[ "$password" =~ ^[A-Za-z0-9]{16}$ ]] || { echo '[失败] 随机密码格式不正确' >&2; exit 1; }
+printf '[通过] 16 位安全随机密码生成\n'
+echo '全部纯 Shell 单元测试通过。'

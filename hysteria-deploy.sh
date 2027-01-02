@@ -124,12 +124,6 @@ mv -f -- "$STAGE_DIR/config.yaml" "$CONFIG_FILE"
 rmdir "$STAGE_DIR"
 STAGE_DIR=''
 
-# Open the UDP port in UFW only when UFW is already active. Never change its
-# default policy. Oracle Cloud VCN/NSG ingress rules remain a separate control.
-if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
-    ufw allow "$PORT/udp" comment 'Hysteria 2' >/dev/null
-fi
-
 log '信息' '启用并重启 Hysteria 服务以加载新配置……'
 # The official installer may already have started the service with its sample
 # config. "enable --now" would leave an active service untouched, so restart
@@ -137,6 +131,16 @@ log '信息' '启用并重启 Hysteria 服务以加载新配置……'
 systemctl enable "$SERVICE"
 systemctl restart "$SERVICE"
 systemctl is-active --quiet "$SERVICE" || die 'Hysteria 服务未能进入 active 状态。'
+
+# Open UDP only after the service has started successfully. If UFW rejects the
+# rule, still print the client link and tell the user to add the rule manually.
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    if ufw allow "$PORT/udp" comment 'Hysteria 2' >/dev/null; then
+        log '信息' "UFW 已允许 UDP $PORT 入站。"
+    else
+        log '警告' "UFW 自动放行失败，请手动执行：ufw allow $PORT/udp"
+    fi
+fi
 
 FINGERPRINT="$(openssl x509 -in "$CERT_FILE" -noout -fingerprint -sha256 | sed 's/^[^=]*=//')"
 [[ "$FINGERPRINT" =~ ^([A-Fa-f0-9]{2}:){31}[A-Fa-f0-9]{2}$ ]] || die '无法读取证书 SHA-256 指纹。'

@@ -138,8 +138,11 @@ install_or_upgrade_hysteria() {
     require_command tar || return 1
 
     local action='首次安装'
+    local was_installed=0 previous_enable_state=''
     if check_hysteria_installed; then
+        was_installed=1
         action='升级 / 修复安装'
+        previous_enable_state="$(systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true)"
         info "检测到现有版本：$("$HY2_BINARY" version 2>&1 | head -n 1 || true)"
         if ! backup_hysteria_config; then
             return 1
@@ -148,6 +151,8 @@ install_or_upgrade_hysteria() {
 
     printf '即将调用 Hysteria 官方安装器执行%s。\n' "$action"
     printf '%s\n' '说明：官方安装器负责二进制、运行用户和 systemd 服务文件。'
+    printf '%s\n' '首次安装成功且配置文件存在时，管理器会启用开机自启动。'
+    printf '%s\n' '升级时保留原有开机自启动状态。'
     printf '%s\n' '升级时官方安装器可能自动重启正在运行的服务。'
     if ! confirm '继续执行吗？'; then
         info '已取消。'
@@ -182,6 +187,41 @@ install_or_upgrade_hysteria() {
     fi
 
     success "Hysteria 已安装：$("$HY2_BINARY" version 2>&1 | head -n 1 || echo '版本信息不可用')"
+    if systemctl cat "$HY2_SERVICE" >/dev/null 2>&1 && check_hysteria_config; then
+        if (( was_installed == 0 )); then
+            if systemctl enable "$HY2_SERVICE" && systemctl is-enabled --quiet "$HY2_SERVICE"; then
+                success '首次安装已启用 Hysteria 开机自启动。'
+            else
+                error 'Hysteria 已安装，但启用开机自启动失败；请检查 systemd。'
+                return 1
+            fi
+        else
+            case "$previous_enable_state" in
+                enabled)
+                    if systemctl enable "$HY2_SERVICE" >/dev/null && systemctl is-enabled --quiet "$HY2_SERVICE"; then
+                        success '升级后保持原有开机自启动状态：enabled。'
+                    else
+                        error '升级后未能恢复原有 enabled 状态。'
+                        return 1
+                    fi
+                    ;;
+                disabled)
+                    if systemctl disable "$HY2_SERVICE" >/dev/null 2>&1; then
+                        info '升级后保持原有开机自启动状态：disabled。'
+                    else
+                        error '升级后未能恢复原有 disabled 状态。'
+                        return 1
+                    fi
+                    ;;
+                *) info "升级前开机自启动状态为 ${previous_enable_state:-未知}，未主动更改。" ;;
+            esac
+        fi
+    elif ! systemctl cat "$HY2_SERVICE" >/dev/null 2>&1; then
+        warn "未找到 systemd 服务单元 $HY2_SERVICE，跳过开机自启动设置。"
+    else
+        warn "配置文件不存在或为空（$HY2_CONFIG_FILE），跳过开机自启动设置。"
+    fi
+
     if check_hysteria_config; then
         info '检测到现有配置。请在服务状态菜单确认服务是否正常。'
     else

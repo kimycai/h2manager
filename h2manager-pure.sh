@@ -416,7 +416,7 @@ snapshot_deployment_targets() {
     }
     install -d -m 700 "$stage/rollback" || return 1
     directory_metadata="$(stat -c '%u:%g:%a' -- "$target_dir")" || return 1
-    printf '%s\\n' "$directory_metadata" > "$stage/rollback/.directory-metadata" || return 1
+    printf '%s\n' "$directory_metadata" > "$stage/rollback/.directory-metadata" || return 1
 
     for i in 0 1 2; do
         target="${targets[$i]}"

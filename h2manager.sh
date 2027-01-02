@@ -959,9 +959,22 @@ config_create_wizard() {
     read -r -p '监听地址 [默认 :443]：' listen || return 1
     [[ -n "$listen" ]] || listen=":443"
     read -r -p '服务器公网 IPv4/IPv6 地址（用于证书 IP SAN，可留空）：' san || return 1
-    read -r -s -p '客户端认证密码：' password || return 1
+    read -r -s -p '客户端认证密码（直接回车自动生成 16 位随机密码）：' password || return 1
     echo
-    [[ -n "$password" ]] || { error '密码不能为空。'; return 1; }
+    if [[ -z "$password" ]]; then
+        password="$(python3 - <<'PY'
+import secrets
+import string
+alphabet = string.ascii_letters + string.digits
+print("".join(secrets.choice(alphabet) for _ in range(16)))
+PY
+)" || { error '随机密码生成失败。'; return 1; }
+        [[ "$password" =~ ^[A-Za-z0-9]{16}$ ]] || { error '随机密码格式校验失败。'; return 1; }
+        info '已自动生成 16 位随机认证密码，请妥善保存：'
+        printf '客户端认证密码：%s\\n' "$password"
+    else
+        info '已使用手动输入的客户端认证密码。'
+    fi
     if [[ ! -d "$HY2_CONFIG_DIR" ]]; then install -d -m 755 "$HY2_CONFIG_DIR" || return 1; fi
 
     if ! tls_generate_self_signed "$san"; then

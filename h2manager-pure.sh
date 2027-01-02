@@ -371,7 +371,16 @@ validate_generated_config() {
 # Tracks the active deployment staging directory so interruption never leaves
 # generated private keys or credentials behind.
 ACTIVE_STAGE=''
+DEPLOY_ROLLBACK_PENDING=0
 cleanup_active_stage() {
+    if [[ "${DEPLOY_ROLLBACK_PENDING:-0}" == 1 &&
+          -n "${ACTIVE_STAGE:-}" &&
+          -d "$ACTIVE_STAGE/rollback" &&
+          ! -L "$ACTIVE_STAGE/rollback" ]]; then
+        warn '检测到部署被中断且文件事务尚未完成，退出前尝试自动回滚。'
+        rollback_deployment_targets "$ACTIVE_STAGE" || true
+        DEPLOY_ROLLBACK_PENDING=0
+    fi
     if [[ -n "${ACTIVE_STAGE:-}" && -d "$ACTIVE_STAGE" && ! -L "$ACTIVE_STAGE" ]]; then
         rm -rf -- "$ACTIVE_STAGE"
     fi
@@ -381,7 +390,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 snapshot_deployment_targets() {
-    local stage="$1" target name
+    local stage="$1" target name i
     local -a targets=("$HY2_TLS_CERT" "$HY2_TLS_KEY" "$HY2_CONFIG_FILE")
     local -a names=(server.crt server.key config.yaml)
     install -d -m 700 "$stage/rollback" || return 1
@@ -398,10 +407,11 @@ snapshot_deployment_targets() {
             : > "$stage/rollback/.$name.absent" || return 1
         fi
     done
+    DEPLOY_ROLLBACK_PENDING=1
 }
 
 rollback_deployment_targets() {
-    local stage="$1" target name failed=0
+    local stage="$1" target name failed=0 i
     local -a targets=("$HY2_TLS_CERT" "$HY2_TLS_KEY" "$HY2_CONFIG_FILE")
     local -a names=(server.crt server.key config.yaml)
     for i in 0 1 2; do
@@ -421,6 +431,7 @@ rollback_deployment_targets() {
         error "文件回滚未能完整完成。请从部署前备份恢复：$H2MP_BACKUP_DIR"
         return 1
     fi
+    DEPLOY_ROLLBACK_PENDING=0
     success '已恢复部署前的证书、私钥和配置文件。'
 }
 
@@ -740,6 +751,7 @@ one_click_deploy() {
     fi
 
     # Service validation succeeded; rollback snapshots are no longer needed.
+    DEPLOY_ROLLBACK_PENDING=0
     rm -rf -- "$stage"
     ACTIVE_STAGE=''
 

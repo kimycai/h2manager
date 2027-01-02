@@ -321,22 +321,22 @@ MOCK_SERVICE_GROUP='hysteria'
 systemctl() {
     [[ "$1" == show && "$2" == "$HY2_SERVICE" ]] || return 1
     case "$3" in
-        --property=User) printf '%s\\n' "$MOCK_SERVICE_USER" ;;
-        --property=Group) printf '%s\\n' "$MOCK_SERVICE_GROUP" ;;
+        --property=User) printf '%s\n' "$MOCK_SERVICE_USER" ;;
+        --property=Group) printf '%s\n' "$MOCK_SERVICE_GROUP" ;;
         *) return 1 ;;
     esac
 }
 id() {
     if [[ "$1" == -gn ]]; then
-        [[ "$2" == hysteria ]] && { printf 'hysteria\\n'; return 0; }
-        [[ "$2" == root ]] && { printf 'root\\n'; return 0; }
+        [[ "$2" == hysteria ]] && { printf 'hysteria\n'; return 0; }
+        [[ "$2" == root ]] && { printf 'root\n'; return 0; }
         return 1
     fi
     case "$1" in hysteria|root) return 0 ;; *) return 1 ;; esac
 }
 getent() {
     [[ "$1" == group ]] || return 1
-    case "$2" in hysteria|root|proxy|custom) printf '%s:x:1000:\\n' "$2"; return 0 ;; *) return 2 ;; esac
+    case "$2" in hysteria|root|proxy|custom) printf '%s:x:1000:\n' "$2"; return 0 ;; *) return 2 ;; esac
 }
 assert_eq '官方服务身份读取 hysteria 用户及组' 'hysteria:hysteria' "$(get_service_identity)"
 MOCK_SERVICE_GROUP='proxy'
@@ -363,7 +363,7 @@ if get_service_identity; then
     exit 1
 fi
 unset -f systemctl id getent
-printf '[通过] systemd User/Group 服务身份识别及异常拒绝\\n'
+printf '[通过] systemd User/Group 服务身份识别及异常拒绝\n'
 
 # An existing but unparseable/masked unit path is still a collision;
 # it must not be mistaken for a completely absent installation.

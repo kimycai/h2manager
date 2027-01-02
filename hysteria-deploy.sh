@@ -157,4 +157,4 @@ printf '\n'
 log '成功' 'Hysteria 2 已安装并启动。'
 log '提示' "请确认云服务器安全组/Oracle Cloud VCN 或 NSG 已允许 UDP $PORT 入站。"
 NODE_NAME="Hysteria2-$(date +%F)"
-printf '%s\n' "hysteria2://${PASSWORD}@${URI_HOST}:${PORT}/?sni=${SNI}&insecure=1&pinSHA256=${ENCODED_FINGERPRINT}#${NODE_NAME}"
+printf '%s\n' "hysteria2://${PASSWORD}@${URI_HOST}:${PORT}?sni=${SNI}&insecure=0&allowInsecure=0&pinSHA256=${ENCODED_FINGERPRINT}#${NODE_NAME}"

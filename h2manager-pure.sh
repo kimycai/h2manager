@@ -567,9 +567,19 @@ rollback_deployment_targets() {
     local -a targets=("$target_dir/server.crt" "$target_dir/server.key" "$target_dir/config.yaml")
     local -a names=(server.crt server.key config.yaml)
 
+    if [[ -L "$target_dir" || ( -e "$target_dir" && ! -d "$target_dir" ) ]]; then
+        error "回滚目标目录类型发生变化，拒绝访问：$target_dir"
+        return 1
+    fi
+
     for i in 0 1 2; do
         target="${targets[$i]}"
         name="${names[$i]}"
+        if [[ -L "$target" || ( -e "$target" && ! -f "$target" ) ]]; then
+            error "回滚目标文件类型发生变化，拒绝覆盖：$target"
+            failed=1
+            continue
+        fi
         if [[ -e "$stage/rollback/.$name.absent" ]]; then
             rm -f -- "$target" || failed=1
         elif [[ -f "$stage/rollback/$name" && ! -L "$stage/rollback/$name" ]]; then

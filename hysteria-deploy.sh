@@ -473,10 +473,12 @@ generate_client_link() {
 
     printf "${YELLOW}正在获取公网 IPv4 地址...${NC}\\n"
     public_ip=$(curl -4 -fsS --max-time 10 https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]')
-    if [[ ! "$public_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    if [[ ! "$public_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] ||
+       ! awk -F. 'NF != 4 { exit 1 } { for (i=1; i<=4; i++) if ($i !~ /^[0-9]+$/ || $i+0 > 255) exit 1 }' <<< "$public_ip"; then
         public_ip=$(curl -4 -fsS --max-time 10 https://ifconfig.me/ip 2>/dev/null | tr -d '[:space:]')
     fi
-    [[ "$public_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || {
+    [[ "$public_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] &&
+    awk -F. 'NF == 4 { for (i=1; i<=4; i++) if ($i !~ /^[0-9]+$/ || $i+0 > 255) exit 1; exit 0 } { exit 1 }' <<< "$public_ip" || {
         printf "${RED}无法获取有效公网 IPv4 地址。${NC}\\n"; return 1;
     }
 

@@ -69,14 +69,14 @@ printf '[通过] SHA-256 证书指纹读取及 URI 编码\n'
 test_config_dir="$tmp_dir/config-rollback"
 test_stage="$tmp_dir/deploy-stage"
 install -d -m 751 "$test_config_dir" "$test_stage"
-printf 'original certificate\\n' > "$test_config_dir/server.crt"
-printf 'original private key\\n' > "$test_config_dir/server.key"
+printf 'original certificate\n' > "$test_config_dir/server.crt"
+printf 'original private key\n' > "$test_config_dir/server.key"
 chmod 640 "$test_config_dir/server.key"
 snapshot_deployment_targets "$test_stage" "$test_config_dir"
 chmod 700 "$test_config_dir"
-printf 'replacement certificate\\n' > "$test_config_dir/server.crt"
-printf 'replacement private key\\n' > "$test_config_dir/server.key"
-printf 'new config\\n' > "$test_config_dir/config.yaml"
+printf 'replacement certificate\n' > "$test_config_dir/server.crt"
+printf 'replacement private key\n' > "$test_config_dir/server.key"
+printf 'new config\n' > "$test_config_dir/config.yaml"
 rollback_deployment_targets "$test_stage" "$test_config_dir"
 assert_eq '部署回滚恢复原证书内容' 'original certificate' "$(cat "$test_config_dir/server.crt")"
 assert_eq '部署回滚恢复原私钥内容' 'original private key' "$(cat "$test_config_dir/server.key")"
@@ -88,7 +88,7 @@ assert_eq '部署回滚恢复原私钥内容' 'original private key' "$(cat "$te
     echo '[失败] 部署回滚未恢复配置目录权限' >&2
     exit 1
 }
-printf '[通过] 部署回滚恢复文件、缺失状态及目录元数据\\n'
+printf '[通过] 部署回滚恢复文件、缺失状态及目录元数据\n'
 
 # Firewall ownership records must preserve prior entries and use the atomic
 # replacement helper rather than direct append operations.

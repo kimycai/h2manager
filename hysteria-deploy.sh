@@ -250,6 +250,12 @@ EOF
         return 1
     fi
 
+    if ! systemctl enable hysteria-server.service; then
+        printf "${RED}设置 Hysteria 开机自启失败，未生成客户端链接。${NC}\\n"
+        read -r -p "按回车键返回菜单..."
+        return 1
+    fi
+
     printf "是否现在重启 hysteria-server 以应用更改? [Y/n]: "
     read restart_choice
     restart_choice=${restart_choice:-Y}

@@ -294,15 +294,15 @@ systemctl() {
         *) return 1 ;;
     esac
 }
-assert_ok '识别受支持目录中的官方格式 unit 文件' validate_hysteria_service_unit
+assert_ok '识别受支持目录中的官方格式 unit 文件' validate_hysteria_unit_file "$SYSTEMCTL_TEST_FRAGMENT" "$unit_test_dir"
 sed -i 's#ExecStart=.*#ExecStart=/usr/bin/false#' "$SYSTEMCTL_TEST_FRAGMENT"
-if validate_hysteria_service_unit; then
+if validate_hysteria_unit_file "$SYSTEMCTL_TEST_FRAGMENT" "$unit_test_dir"; then
     echo '[失败] 非预期 ExecStart 的 unit 文件必须拒绝' >&2
     exit 1
 fi
 sed -i "s#ExecStart=.*#ExecStart=$HY2_BINARY server --config $HY2_CONFIG_FILE#" "$SYSTEMCTL_TEST_FRAGMENT"
 SYSTEMCTL_TEST_FRAGMENT='/tmp/third-party/hysteria-server.service'
-if validate_hysteria_service_unit; then
+if validate_hysteria_unit_file "$SYSTEMCTL_TEST_FRAGMENT" /tmp; then
     echo '[失败] 非系统单元目录中的 unit 文件必须拒绝' >&2
     exit 1
 fi

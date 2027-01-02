@@ -108,7 +108,8 @@ log '信息' '生成自签 TLS 证书并写入服务配置……'
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 \
     -keyout "$STAGE_DIR/server.key" \
     -out "$STAGE_DIR/server.crt" \
-    -subj '/CN=Hysteria 2 Self-Signed' >/dev/null 2>&1
+    -subj "/CN=$SNI" \
+    -addext "subjectAltName=DNS:$SNI" >/dev/null 2>&1
 openssl x509 -in "$STAGE_DIR/server.crt" -noout -checkend 0 >/dev/null
 openssl verify -CAfile "$STAGE_DIR/server.crt" "$STAGE_DIR/server.crt" >/dev/null 2>&1
 
@@ -117,6 +118,7 @@ listen: :$PORT
 tls:
   cert: $CERT_FILE
   key: $KEY_FILE
+  sniGuard: dns-san
 auth:
   type: password
   password: '$PASSWORD'

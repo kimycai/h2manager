@@ -536,15 +536,18 @@ prepare_firewall_state() {
 }
 
 record_firewall_rule() {
-    local record="$1" tmp
-    tmp="$(mktemp "$H2MP_STATE_DIR/.firewall-state.XXXXXX")" || return 1
-    if ! cat "$H2MP_FIREWALL_STATE" > "$tmp" || ! printf '%s\n' "$record" >> "$tmp"; then
+    local record="$1" state_file="${2:-$H2MP_FIREWALL_STATE}" state_dir tmp
+    state_dir="$(dirname -- "$state_file")"
+    tmp="$(mktemp "$state_dir/.firewall-state.XXXXXX")" || return 1
+    if ! cat "$state_file" > "$tmp" || ! printf '%s\n' "$record" >> "$tmp"; then
         rm -f -- "$tmp"
         return 1
     fi
-    chown root:root "$tmp" || { rm -f -- "$tmp"; return 1; }
+    if (( EUID == 0 )); then
+        chown root:root "$tmp" || { rm -f -- "$tmp"; return 1; }
+    fi
     chmod 600 "$tmp" || { rm -f -- "$tmp"; return 1; }
-    if ! mv -f -- "$tmp" "$H2MP_FIREWALL_STATE"; then
+    if ! mv -f -- "$tmp" "$state_file"; then
         rm -f -- "$tmp"
         return 1
     fi

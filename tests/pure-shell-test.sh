@@ -181,6 +181,26 @@ SYSTEMCTL_TEST_ACTIVE='inactive'
 unset -f systemctl
 printf '[通过] 不支持的自启动及运行状态拒绝部署\n'
 
+# The official installer may only be invoked from a completely absent
+# installation state. Partial binary/unit states must be rejected.
+assert_ok '完整安装组件状态通过' validate_hysteria_component_state 1 1
+if validate_hysteria_component_state 1 0; then
+    echo '[失败] 只有二进制而缺少服务单元时必须拒绝自动安装' >&2
+    exit 1
+fi
+if validate_hysteria_component_state 0 1; then
+    echo '[失败] 只有服务单元而缺少二进制时必须拒绝自动安装' >&2
+    exit 1
+fi
+if validate_hysteria_component_state 0 0; then
+    echo '[失败] 全新安装状态应返回“未安装”而不是完整安装' >&2
+    exit 1
+else
+    component_state_rc=$?
+    assert_eq '全新安装状态使用专用返回码' '2' "$component_state_rc"
+fi
+printf '[通过] 官方安装器调用前的完整性状态门禁\\n'
+
 # Firewall ownership records must preserve prior entries and use the atomic
 # replacement helper rather than direct append operations.
 test_state_dir="$tmp_dir/state"

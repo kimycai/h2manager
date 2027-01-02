@@ -46,4 +46,21 @@ assert_eq 'URI 百分号编码' 'A%20b%40c%3A' "$(percent_encode 'A b@c:')"
 password="$(generate_random_password)"
 [[ "$password" =~ ^[A-Za-z0-9]{16}$ ]] || { echo '[失败] 随机密码格式不正确' >&2; exit 1; }
 printf '[通过] 16 位安全随机密码生成\n'
+
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf -- "$tmp_dir"' EXIT
+openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
+    -keyout "$tmp_dir/key.pem" -out "$tmp_dir/cert.pem" \
+    -subj '/CN=unit-test' >/dev/null 2>&1
+fingerprint="$(get_certificate_fingerprint "$tmp_dir/cert.pem")"
+[[ "$fingerprint" =~ ^([A-Fa-f0-9]{2}:){31}[A-Fa-f0-9]{2}$ ]] || {
+    echo '[失败] SHA-256 指纹格式不正确' >&2
+    exit 1
+}
+encoded_fingerprint="$(percent_encode "$fingerprint")"
+[[ "$encoded_fingerprint" == *'%3A'* ]] || {
+    echo '[失败] 指纹 URI 编码不正确' >&2
+    exit 1
+}
+printf '[通过] SHA-256 证书指纹读取及 URI 编码\n'
 echo '全部纯 Shell 单元测试通过。'

@@ -325,8 +325,8 @@ generate_self_signed_certificate() {
 
 get_certificate_fingerprint() {
     local cert="$1" fingerprint
-    fingerprint="$(openssl x509 -in "$cert" -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//; s/://g' | tr 'A-F' 'a-f')"
-    [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || {
+    fingerprint="$(openssl x509 -in "$cert" -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//')"
+    [[ "$fingerprint" =~ ^([A-Fa-f0-9]{2}:){31}[A-Fa-f0-9]{2}$ ]] || {
         error '无法读取有效的 SHA-256 证书指纹。'
         return 1
     }
@@ -527,11 +527,12 @@ configure_firewall() {
 
 show_deployment_result() {
     local host="$1" port="$2" password="$3" fingerprint="$4" name="$5"
-    local uri_host encoded_password encoded_name link
+    local uri_host encoded_password encoded_name encoded_fingerprint link
     if [[ "$host" == *:* ]]; then uri_host="[$host]"; else uri_host="$host"; fi
     encoded_password="$(percent_encode "$password")"
     encoded_name="$(percent_encode "$name")"
-    link="hysteria2://${encoded_password}@${uri_host}:${port}/?insecure=1&pinSHA256=${fingerprint}&name=${encoded_name}"
+    encoded_fingerprint="$(percent_encode "$fingerprint")"
+    link="hysteria2://${encoded_password}@${uri_host}:${port}/?insecure=1&pinSHA256=${encoded_fingerprint}#${encoded_name}"
 
     echo
     echo '========== Hysteria 2 部署结果 =========='

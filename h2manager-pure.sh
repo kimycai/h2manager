@@ -291,13 +291,19 @@ hysteria_binary_path_present() {
 
 hysteria_service_fragment_present() {
     local unit_dir
+    local -a unit_dirs=()
     if get_hysteria_fragment_path >/dev/null 2>&1; then
         return 0
     fi
     # A broken, masked, or unparsable unit can make systemctl show fail.
     # Still treat any colliding unit path as present so the official
     # installer is never allowed to overwrite an unrecognized file.
-    for unit_dir in /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+    if (( $# )); then
+        unit_dirs=("$@")
+    else
+        unit_dirs=(/etc/systemd/system /usr/lib/systemd/system /lib/systemd/system)
+    fi
+    for unit_dir in "${unit_dirs[@]}"; do
         if [[ -e "$unit_dir/hysteria-server.service" || -L "$unit_dir/hysteria-server.service" ]]; then
             return 0
         fi

@@ -202,7 +202,7 @@ configure_hysteria_impl() {
     printf "\n${CYAN}--- 认证配置 ---${NC}\n"
     printf "请输入认证密码 (留空自动生成随机密码): "
     read -r -s password
-    printf "\\n"
+    printf "\n"
     if [ -z "$password" ]; then
         password=$(generate_random_password)
         printf "${GREEN}生成的密码: ${password}${NC}\n"

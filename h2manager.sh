@@ -52,7 +52,8 @@ manager_upgrade_from_github() {
     fi
     chmod 700 "$tmp"; chown root:root "$tmp"
     mv -f "$tmp" "$H2M_INSTALL_PATH" || { rm -f "$tmp"; error "替换失败"; return 1; }
-    success "管理器更新完成，新版本下次启动生效"
+    success "管理器更新完成，正在自动重新启动管理器以加载新版本……"
+    exec "$H2M_INSTALL_PATH"
 }
 manager_uninstall() {
     [[ -f "$H2M_INSTALL_PATH" ]] || { warn "管理器尚未安装"; return 0; }

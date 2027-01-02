@@ -314,6 +314,57 @@ fi
 unset -f systemctl
 printf '[通过] systemd FragmentPath、官方 ExecStart 与 masked 状态验证\\n'
 
+# Service identity must honor both systemd User= and Group= directives.
+# Mock systemctl, id, and getent so these tests never inspect host accounts.
+MOCK_SERVICE_USER='hysteria'
+MOCK_SERVICE_GROUP='hysteria'
+systemctl() {
+    [[ "$1" == show && "$2" == "$HY2_SERVICE" ]] || return 1
+    case "$3" in
+        --property=User) printf '%s\\n' "$MOCK_SERVICE_USER" ;;
+        --property=Group) printf '%s\\n' "$MOCK_SERVICE_GROUP" ;;
+        *) return 1 ;;
+    esac
+}
+id() {
+    if [[ "$1" == -gn ]]; then
+        [[ "$2" == hysteria ]] && { printf 'hysteria\\n'; return 0; }
+        [[ "$2" == root ]] && { printf 'root\\n'; return 0; }
+        return 1
+    fi
+    case "$1" in hysteria|root) return 0 ;; *) return 1 ;; esac
+}
+getent() {
+    [[ "$1" == group ]] || return 1
+    case "$2" in hysteria|root|proxy|custom) printf '%s:x:1000:\\n' "$2"; return 0 ;; *) return 2 ;; esac
+}
+assert_eq '官方服务身份读取 hysteria 用户及组' 'hysteria:hysteria' "$(get_service_identity)"
+MOCK_SERVICE_GROUP='proxy'
+assert_eq '显式 Group= 覆盖用户主组' 'hysteria:proxy' "$(get_service_identity)"
+MOCK_SERVICE_USER='root'
+MOCK_SERVICE_GROUP='custom'
+assert_eq 'root 用户仍尊重显式 Group=' 'root:custom' "$(get_service_identity)"
+MOCK_SERVICE_GROUP=''
+assert_eq '未指定 Group= 时回退到用户主组' 'root:root' "$(get_service_identity)"
+MOCK_SERVICE_USER='missing-user'
+if get_service_identity; then
+    echo '[失败] 不存在的服务用户必须拒绝' >&2
+    exit 1
+fi
+MOCK_SERVICE_USER='hysteria'
+MOCK_SERVICE_GROUP='missing-group'
+if get_service_identity; then
+    echo '[失败] 不存在的服务组必须拒绝' >&2
+    exit 1
+fi
+MOCK_SERVICE_GROUP='bad group'
+if get_service_identity; then
+    echo '[失败] 含空格的服务组名称必须拒绝' >&2
+    exit 1
+fi
+unset -f systemctl id getent
+printf '[通过] systemd User/Group 服务身份识别及异常拒绝\\n'
+
 # An existing but unparseable/masked unit path is still a collision;
 # it must not be mistaken for a completely absent installation.
 MOCK_UNIT_PRESENT=0

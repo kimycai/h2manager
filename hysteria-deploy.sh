@@ -39,9 +39,9 @@ show_menu() {
         1) install_hysteria ;;
         2) uninstall_hysteria ;;
         3) configure_hysteria ;;
-        4) systemctl start hysteria-server && printf "${GREEN}服务已启动.${NC}\n" ; printf "按回车键返回..." ; read dummy ;;
-        5) systemctl stop hysteria-server && printf "${YELLOW}服务已停止.${NC}\n" ; printf "按回车键返回..." ; read dummy ;;
-        6) systemctl restart hysteria-server && printf "${GREEN}服务已重启.${NC}\n" ; printf "按回车键返回..." ; read dummy ;;
+        4) start_hysteria_service ;;
+        5) stop_hysteria_service ;;
+        6) restart_hysteria_service ;;
         7) systemctl status hysteria-server ;;
         8) view_certificate ;;
         9) generate_client_link ;;
@@ -56,6 +56,38 @@ show_menu() {
 create_systemd_service() {
     # systemd unit 由 Hysteria 官方安装器维护；管理器不得覆盖。
     systemctl cat hysteria-server.service >/dev/null 2>&1
+}
+
+service_pause() { read -r -p "按回车键返回菜单..."; }
+
+start_hysteria_service() {
+    if create_systemd_service && systemctl start hysteria-server.service && systemctl is-active --quiet hysteria-server.service; then
+        printf "${GREEN}服务已启动并通过 active 状态检查。${NC}\n"
+    else
+        printf "${RED}服务启动失败或未进入 active 状态。${NC}\n"
+        systemctl --no-pager --full status hysteria-server.service 2>&1 | tail -n 25
+    fi
+    service_pause
+}
+
+stop_hysteria_service() {
+    if create_systemd_service && systemctl stop hysteria-server.service && ! systemctl is-active --quiet hysteria-server.service; then
+        printf "${GREEN}服务已停止并通过状态检查。${NC}\n"
+    else
+        printf "${RED}服务停止失败或仍处于 active 状态。${NC}\n"
+        systemctl --no-pager --full status hysteria-server.service 2>&1 | tail -n 25
+    fi
+    service_pause
+}
+
+restart_hysteria_service() {
+    if create_systemd_service && systemctl restart hysteria-server.service && systemctl is-active --quiet hysteria-server.service; then
+        printf "${GREEN}服务已重启并通过 active 状态检查。${NC}\n"
+    else
+        printf "${RED}服务重启失败或未进入 active 状态。${NC}\n"
+        systemctl --no-pager --full status hysteria-server.service 2>&1 | tail -n 25
+    fi
+    service_pause
 }
 
 # 安装 Hysteria 2 服务器
@@ -82,7 +114,7 @@ install_hysteria() {
     read -r -p "按回车键返回菜单..."
 }
 
-uninstall_hysteria() {
+uninstall_hysteria_impl() {
     printf "${YELLOW}警告：将调用 Hysteria 官方安装器移除程序和 systemd 服务。\${NC}\n"
     printf "管理器配置、证书和私钥将默认保留在 /etc/hysteria。\n"
     read -r -p "确定继续卸载 Hysteria 2？[y/N]: " confirm
@@ -106,6 +138,46 @@ uninstall_hysteria() {
     fi
     rm -f "$installer"
     read -r -p "按回车键返回菜单..."
+}
+
+# 卸载保护：校验官方卸载器是否改动 /etc/hysteria；必要时恢复备份。
+uninstall_hysteria() {
+    local backup_dir had_dir=0 rc=0 restore_failed=0
+    [[ ! -L /etc/hysteria ]] || { printf "${RED}/etc/hysteria 是符号链接，拒绝卸载。${NC}\\n"; return 1; }
+    backup_dir="$(mktemp -d /var/tmp/hysteria-uninstall-backup.XXXXXX)" || return 1
+    chmod 700 "$backup_dir"
+    if [[ -d /etc/hysteria ]]; then
+        had_dir=1
+        if ! cp -a /etc/hysteria/. "$backup_dir/"; then
+            rm -rf "$backup_dir"
+            printf "${RED}卸载前备份 /etc/hysteria 失败，取消卸载。${NC}\\n"
+            return 1
+        fi
+    fi
+
+    uninstall_hysteria_impl
+    rc=$?
+    if (( had_dir )); then
+        if [[ ! -d /etc/hysteria ]] || ! diff -qr "$backup_dir" /etc/hysteria >/dev/null 2>&1; then
+            printf "${YELLOW}检测到官方卸载器删除或修改了管理数据，正在恢复备份。${NC}\\n"
+            if ! rm -rf /etc/hysteria || ! install -d -o root -g root -m 755 /etc/hysteria ||
+               ! cp -a "$backup_dir/." /etc/hysteria/; then
+                restore_failed=1
+            fi
+        fi
+    fi
+
+    if (( restore_failed )); then
+        printf "${RED}卸载后数据恢复失败，备份保留于：%s${NC}\\n" "$backup_dir"
+        return 1
+    fi
+    rm -rf "$backup_dir"
+    if (( rc == 0 )); then
+        printf "${GREEN}卸载流程结束；已核对 /etc/hysteria 原有管理数据保持不变。${NC}\\n"
+    else
+        printf "${YELLOW}官方卸载器返回失败；管理数据已核对/恢复，请检查服务状态。${NC}\\n"
+    fi
+    return "$rc"
 }
 
 generate_random_password() {

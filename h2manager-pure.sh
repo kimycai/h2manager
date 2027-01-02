@@ -70,7 +70,7 @@ check_supported_os() {
 check_runtime_dependencies() {
     local cmd missing=0
     # GNU tools are expected; BusyBox applets are not accepted as replacements.
-    for cmd in bash curl openssl systemctl ss awk sed grep tar install mktemp date shuf od; do
+    for cmd in bash curl openssl systemctl sed grep tar install mktemp date shuf; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             printf '[缺少] %s\n' "$cmd"
             missing=1
@@ -317,9 +317,9 @@ generate_self_signed_certificate() {
         return 1
     }
 
-    chown root:"$group" "$stage/server.crt" "$stage/server.key"
-    chmod 640 "$stage/server.key"
-    chmod 644 "$stage/server.crt"
+    chown root:"$group" "$stage/server.crt" "$stage/server.key" || return 1
+    chmod 640 "$stage/server.key" || return 1
+    chmod 644 "$stage/server.crt" || return 1
     success '自签证书生成成功，证书有效且与私钥匹配。'
 }
 
@@ -348,8 +348,8 @@ write_hysteria_config() {
         printf '  password: %s\n' "$(yaml_quote_single "$password")"
     } > "$stage/config.yaml" || return 1
 
-    chown root:"$group" "$stage/config.yaml"
-    chmod 640 "$stage/config.yaml"
+    chown root:"$group" "$stage/config.yaml" || return 1
+    chmod 640 "$stage/config.yaml" || return 1
 }
 
 validate_generated_config() {
@@ -381,10 +381,10 @@ install_generated_files() {
         fi
     done
 
-    install -d -o root -g "$group" -m 750 "$HY2_CONFIG_DIR"
-    chown root:"$group" "$stage/server.crt" "$stage/server.key" "$stage/config.yaml"
-    chmod 644 "$stage/server.crt"
-    chmod 640 "$stage/server.key" "$stage/config.yaml"
+    install -d -o root -g "$group" -m 750 "$HY2_CONFIG_DIR" || return 1
+    chown root:"$group" "$stage/server.crt" "$stage/server.key" "$stage/config.yaml" || return 1
+    chmod 644 "$stage/server.crt" || return 1
+    chmod 640 "$stage/server.key" "$stage/config.yaml" || return 1
 
     # Stage and destination are on the same filesystem; each rename is atomic.
     mv -f -- "$stage/server.crt" "$HY2_TLS_CERT" || return 1
@@ -392,8 +392,8 @@ install_generated_files() {
     mv -f -- "$stage/config.yaml" "$HY2_CONFIG_FILE" || return 1
 
     if [[ "$owner" == root ]]; then
-        chmod 700 "$HY2_CONFIG_DIR"
-        chmod 600 "$HY2_TLS_KEY" "$HY2_CONFIG_FILE"
+        chmod 700 "$HY2_CONFIG_DIR" || return 1
+        chmod 600 "$HY2_TLS_KEY" "$HY2_CONFIG_FILE" || return 1
     fi
     success '证书、私钥和配置文件已安装到 /etc/hysteria。'
 }
@@ -432,18 +432,18 @@ prepare_firewall_state() {
         error '防火墙状态路径存在符号链接，拒绝修改。'
         return 1
     fi
-    install -d -o root -g root -m 700 "$H2MP_STATE_DIR"
-    chown root:root "$H2MP_STATE_DIR"
-    chmod 700 "$H2MP_STATE_DIR"
+    install -d -o root -g root -m 700 "$H2MP_STATE_DIR" || return 1
+    chown root:root "$H2MP_STATE_DIR" || return 1
+    chmod 700 "$H2MP_STATE_DIR" || return 1
     if [[ -e "$H2MP_FIREWALL_STATE" && ! -f "$H2MP_FIREWALL_STATE" ]]; then
         error '防火墙状态文件不是普通文件，拒绝修改。'
         return 1
     fi
     if [[ ! -e "$H2MP_FIREWALL_STATE" ]]; then
-        install -m 600 /dev/null "$H2MP_FIREWALL_STATE"
+        install -m 600 /dev/null "$H2MP_FIREWALL_STATE" || return 1
     fi
-    chown root:root "$H2MP_FIREWALL_STATE"
-    chmod 600 "$H2MP_FIREWALL_STATE"
+    chown root:root "$H2MP_FIREWALL_STATE" || return 1
+    chmod 600 "$H2MP_FIREWALL_STATE" || return 1
 }
 
 record_firewall_rule() {
@@ -453,8 +453,8 @@ record_firewall_rule() {
         rm -f -- "$tmp"
         return 1
     fi
-    chown root:root "$tmp"
-    chmod 600 "$tmp"
+    chown root:root "$tmp" || { rm -f -- "$tmp"; return 1; }
+    chmod 600 "$tmp" || { rm -f -- "$tmp"; return 1; }
     mv -f -- "$tmp" "$H2MP_FIREWALL_STATE"
 }
 
@@ -487,8 +487,8 @@ configure_firewall() {
     prepare_firewall_state || return 1
 
     if (( ufw_active )); then
-        if ufw status | grep -Eq "(^|[[:space:]])${port}/udp([[:space:]]|$).*ALLOW"; then
-            info "UFW 已存在 UDP $port 放行规则，不重复添加，也不认领该规则。"
+        if ufw status | grep -E "(^|[[:space:]])${port}/udp([[:space:]]|$).*ALLOW" | grep -vq 'ALLOW OUT'; then
+            info "UFW 已存在 UDP $port 入站放行规则，不重复添加，也不认领该规则。"
             return 0
         fi
         ufw allow "$port/udp" comment 'h2manager-managed' || {
@@ -501,7 +501,20 @@ configure_firewall() {
         return 0
     fi
 
-    zone="$(firewall-cmd --get-default-zone)" || return 1
+    local active_output active_zone
+    local -a active_zones=()
+    active_output="$(firewall-cmd --get-active-zones)" || return 1
+    while IFS= read -r active_zone; do
+        [[ -n "$active_zone" && ! "$active_zone" =~ ^[[:space:]] ]] && active_zones+=( "$active_zone" )
+    done <<< "$active_output"
+    if (( ${#active_zones[@]} > 1 )); then
+        warn "检测到多个 firewalld 活动区域（${active_zones[*]}），无法安全判断应修改哪个区域。"
+        return 1
+    elif (( ${#active_zones[@]} == 1 )); then
+        zone="${active_zones[0]}"
+    else
+        zone="$(firewall-cmd --get-default-zone)" || return 1
+    fi
     if firewall-cmd --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1; then
         info "firewalld 区域 $zone 已存在 UDP $port 放行规则，不重复添加，也不认领该规则。"
         return 0
@@ -546,7 +559,6 @@ show_deployment_result() {
     systemctl is-enabled "$HY2_SERVICE" 2>/dev/null || true
     printf '服务器地址：%s\n' "$host"
     printf 'UDP 端口：%s\n' "$port"
-    printf '客户端认证密码：%s\n' "$password"
     printf 'TLS 证书：%s\n' "$HY2_TLS_CERT"
     printf 'TLS SHA-256 指纹：%s\n' "$fingerprint"
     printf '客户端链接：\n%s\n' "$link"
@@ -649,6 +661,8 @@ one_click_deploy() {
         return 1
     fi
     rm -rf -- "$stage"
+    printf '\n客户端认证密码（请立即保存）：%s\n' "$password"
+    printf 'TLS SHA-256 指纹：%s\n' "$fingerprint"
 
     if ! configure_service; then
         error '配置文件和证书已写入，但服务未能通过启动验证。部署备份仍保留，请检查 systemctl status/journalctl。'

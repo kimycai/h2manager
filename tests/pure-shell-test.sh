@@ -166,16 +166,20 @@ fi
 printf '[通过] masked 服务状态拒绝部署\n'
 
 SERVICE_STATE_CAPTURED=0
-SYSTEMCTL_TEST_STATIC=1
 SYSTEMCTL_TEST_ENABLED='static'
+if capture_previous_service_state; then
+    echo '[失败] static 服务状态不应允许部署' >&2
+    exit 1
+fi
+SYSTEMCTL_TEST_ENABLED='disabled'
+SYSTEMCTL_TEST_ACTIVE='activating'
+if capture_previous_service_state; then
+    echo '[失败] 服务正在切换状态时不应允许部署' >&2
+    exit 1
+fi
 SYSTEMCTL_TEST_ACTIVE='inactive'
-capture_previous_service_state
-SYSTEMCTL_TEST_ENABLED='enabled'
-restore_previous_service_state
-assert_eq '回滚恢复 static 状态' 'static' "$SYSTEMCTL_TEST_ENABLED"
-SYSTEMCTL_TEST_STATIC=0
 unset -f systemctl
-printf '[通过] static 服务状态回滚\n'
+printf '[通过] 不支持的自启动及运行状态拒绝部署\n'
 
 # Firewall ownership records must preserve prior entries and use the atomic
 # replacement helper rather than direct append operations.

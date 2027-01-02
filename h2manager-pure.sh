@@ -285,10 +285,18 @@ validate_hysteria_component_state() {
     esac
 }
 
+hysteria_binary_path_present() {
+    [[ -e "$HY2_BINARY" || -L "$HY2_BINARY" ]]
+}
+
+hysteria_service_fragment_present() {
+    get_hysteria_fragment_path >/dev/null 2>&1
+}
+
 report_hysteria_installer_state() {
     local binary_present=0 service_present=0
-    [[ -e "$HY2_BINARY" || -L "$HY2_BINARY" ]] && binary_present=1
-    get_hysteria_fragment_path >/dev/null 2>&1 && service_present=1
+    hysteria_binary_path_present && binary_present=1
+    hysteria_service_fragment_present && service_present=1
     warn "安装器结束后的状态：二进制=$([[ "$binary_present" == 1 ]] && printf '存在' || printf '缺失')；服务单元=$([[ "$service_present" == 1 ]] && printf '存在' || printf '缺失')。"
     if [[ -e "$HY2_CONFIG_DIR" ]]; then
         warn "配置目录当前存在：$HY2_CONFIG_DIR；请勿在未核对备份前手动覆盖或删除。"
@@ -347,8 +355,8 @@ download_and_install_hysteria() {
 
 ensure_hysteria_installed() {
     local binary_present=0 service_present=0 state_rc
-    [[ -e "$HY2_BINARY" || -L "$HY2_BINARY" ]] && binary_present=1
-    get_hysteria_fragment_path >/dev/null 2>&1 && service_present=1
+    hysteria_binary_path_present && binary_present=1
+    hysteria_service_fragment_present && service_present=1
 
     if validate_hysteria_component_state "$binary_present" "$service_present"; then
         verify_hysteria_installation || {

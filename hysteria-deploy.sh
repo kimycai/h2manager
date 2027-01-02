@@ -144,8 +144,8 @@ generate_random_password() {
 
 uri_encode() {
     local value="$1" out="" char code i LC_ALL=C
-    for ((i=0; i<\${#value}; i++)); do
-        char="\${value:i:1}"
+    for ((i=0; i<${#value}; i++)); do
+        char="${value:i:1}"
         case "$char" in
             [a-zA-Z0-9.~_-]) out+="$char" ;;
             *) printf -v code '%d' "'$char"; printf -v char '%%%02X' "$code"; out+="$char" ;;
@@ -157,9 +157,9 @@ uri_encode() {
 get_certificate_fingerprint() {
     local output
     output=$(openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null) || return 1
-    output="\${output#*=}"
+    output="${output#*=}"
     [[ "$output" =~ ^([A-Fa-f0-9]{2}:){31}[A-Fa-f0-9]{2}$ ]] || return 1
-    printf '%s' "\${output^^}"
+    printf '%s' "${output^^}"
 }
 
 configure_hysteria() {
@@ -240,8 +240,10 @@ configure_hysteria() {
         password=$(generate_random_password)
         printf "${GREEN}生成的密码: ${password}${NC}\n"
     fi
-    if [[ "$password" == *
-
+    if [[ "$password" == *'"'* || "$password" == *\\* ]]; then
+        printf "${RED}密码不能包含双引号或反斜杠，请更换密码。${NC}\\n"
+        return 1
+    fi
     # 4. Masquerade (注释掉)
     # printf "\n${CYAN}--- 伪装配置 ---${NC}\n"
     # printf "请输入代理伪装 URL (默认: https://bing.com): "

@@ -273,9 +273,6 @@ install_or_upgrade_hysteria() {
 }
 
 uninstall_hysteria() {
-    require_command curl || return 1
-    require_command bash || return 1
-
     printf '%s\n' '官方卸载器将移除 Hysteria 二进制和官方 systemd 服务文件。'
     printf '%s\n' '官方默认保留 /etc/hysteria 配置目录；本管理器也不会主动删除它。'
     if ! confirm '确定卸载 Hysteria 2 吗？'; then
@@ -295,6 +292,8 @@ uninstall_hysteria() {
     fi
 
     if (( need_official )); then
+        require_command curl || return 1
+        require_command bash || return 1
         installer="$(mktemp)" || { error '无法创建临时卸载脚本文件。'; return 1; }
         info '正在下载官方卸载脚本……'
         if ! curl -fsSL "$HY2_INSTALL_URL" -o "$installer"; then

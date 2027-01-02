@@ -264,7 +264,7 @@ EOF
     if [ "$restart_choice" = "y" ] || [ "$restart_choice" = "Y" ]; then
         if systemctl restart hysteria-server && systemctl is-active --quiet hysteria-server; then
             printf "${GREEN}服务已重启并通过运行状态检查。${NC}\n"
-            generate_client_link
+            printf "请先选择菜单 10 配置本机防火墙，并确认 OCI 云端 UDP 端口已放行；最后选择菜单 9 生成客户端链接。\\n"
         else
             printf "${RED}服务重启或检查失败，未生成客户端链接。${NC}\n"
         fi

@@ -96,6 +96,48 @@ assert_eq '部署回滚恢复配置目录属主和属组' "$test_config_owner" "
 }
 printf '[通过] 部署回滚恢复文件、缺失状态及目录元数据\n'
 
+# An official installer may have created an example config. A failed manager
+# deployment must restore that exact file and the directory's original mode.
+test_sample_dir="$tmp_dir/config-sample"
+test_sample_stage="$tmp_dir/sample-stage"
+install -d -m 755 "$test_sample_dir" "$test_sample_stage"
+printf 'official installer example config\n' > "$test_sample_dir/config.yaml"
+snapshot_deployment_targets "$test_sample_stage" "$test_sample_dir"
+chmod 700 "$test_sample_dir"
+printf 'manager replacement config\n' > "$test_sample_dir/config.yaml"
+rollback_deployment_targets "$test_sample_stage" "$test_sample_dir"
+assert_eq '回滚恢复官方安装器示例配置' 'official installer example config' "$(cat "$test_sample_dir/config.yaml")"
+assert_eq '回滚恢复示例配置目录原始权限' '755' "$(stat -c '%a' "$test_sample_dir")"
+
+# If the directory did not exist at snapshot time, rollback removes only
+# manager-owned target files and removes the directory only when empty.
+test_absent_dir="$tmp_dir/config-absent"
+test_absent_stage="$tmp_dir/absent-stage"
+install -d -m 700 "$test_absent_stage"
+snapshot_deployment_targets "$test_absent_stage" "$test_absent_dir"
+install -d -m 750 "$test_absent_dir"
+printf 'temporary config\n' > "$test_absent_dir/config.yaml"
+printf 'temporary cert\n' > "$test_absent_dir/server.crt"
+rollback_deployment_targets "$test_absent_stage" "$test_absent_dir"
+[[ ! -e "$test_absent_dir" ]] || {
+    echo '[失败] 回滚未移除本次部署新建的空配置目录' >&2
+    exit 1
+}
+printf '[通过] 回滚恢复部署前不存在的配置目录\n'
+
+# Untracked files created by the official installer or another process are
+# never recursively deleted during rollback.
+test_preserve_dir="$tmp_dir/config-preserve"
+test_preserve_stage="$tmp_dir/preserve-stage"
+install -d -m 755 "$test_preserve_stage"
+snapshot_deployment_targets "$test_preserve_stage" "$test_preserve_dir"
+install -d -m 750 "$test_preserve_dir"
+printf 'manager config\n' > "$test_preserve_dir/config.yaml"
+printf 'installer auxiliary file\n' > "$test_preserve_dir/installer-note"
+rollback_deployment_targets "$test_preserve_stage" "$test_preserve_dir"
+assert_eq '回滚保留非管理器创建的辅助文件' 'installer auxiliary file' "$(cat "$test_preserve_dir/installer-note")"
+printf '[通过] 回滚不递归删除非管理器文件\n'
+
 # Mock systemctl to verify rollback restores the original active and
 # enablement states without touching the host service manager.
 SYSTEMCTL_TEST_ACTIVE='inactive'

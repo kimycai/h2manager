@@ -32,6 +32,8 @@
 - 防火墙所有权状态目录/文件必须由 root 所有并采用最小权限；添加、删除或 reload/状态记录失败时，应提供明确结果并尽可能回滚。
 - 管理器卸载不得默认卸载 Hysteria，也不得删除配置、证书或用户数据。
 - Hysteria 卸载前备份配置，默认保留配置和证书。
+- 官方卸载器成功移除 Hysteria 后，管理器应检查并清理 `/etc/systemd/system/multi-user.target.wants/` 中指向官方 `hysteria-server.service` 或 `hysteria-server@.service` 模板单元的启动软链接，并执行 `systemctl daemon-reload`。只允许删除经软链接目标确认属于上述官方单元的链接；不得删除同名普通文件或指向其他目标的链接。
+- Hysteria 卸载默认保留 `/etc/hysteria` 和 `hysteria` 系统用户；应明确告知用户保留情况。不得自动删除配置、证书、私钥或系统用户。
 - Hysteria 首次安装成功且官方服务单元与非空配置文件均存在时，管理器应启用 `hysteria-server.service` 开机自启动，并验证启用结果。
 - Hysteria 升级/修复前应读取原有开机自启动状态；升级后恢复 `enabled`/`disabled` 原状态，其他状态不主动更改。
 - 主菜单必须提供独立的 Hysteria 开机自启动管理入口，支持查看状态、启用和关闭；启用前检查官方服务单元、Hysteria 二进制及非空配置文件，执行后验证 `systemctl is-enabled` 结果。启用/关闭开机自启动不得隐式启动、停止或重启当前服务；遇到 `masked` 等异常状态不得擅自解除屏蔽。

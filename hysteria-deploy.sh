@@ -61,19 +61,19 @@ create_systemd_service() {
 # 安装 Hysteria 2 服务器
 install_hysteria() {
     local installer
-    printf "\${GREEN}开始通过官方安装器安装/升级 Hysteria 2...\${NC}\n"
+    printf "${GREEN}开始通过官方安装器安装/升级 Hysteria 2...\${NC}\n"
     installer=$(mktemp) || return 1
     if ! curl -fsSL https://get.hy2.sh/ -o "$installer"; then
         rm -f "$installer"
-        printf "\${RED}无法下载 Hysteria 官方安装器。\${NC}\n"
+        printf "${RED}无法下载 Hysteria 官方安装器。\${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 1
     fi
     if bash "$installer"; then
-        printf "\${GREEN}官方安装器执行完成。\${NC}\n"
+        printf "${GREEN}官方安装器执行完成。\${NC}\n"
         printf "接下来选择菜单 3 配置服务端；配置完成后再启动服务。\n"
     else
-        printf "\${RED}Hysteria 官方安装器执行失败。\${NC}\n"
+        printf "${RED}Hysteria 官方安装器执行失败。\${NC}\n"
         rm -f "$installer"
         read -r -p "按回车键返回菜单..."
         return 1
@@ -83,11 +83,11 @@ install_hysteria() {
 }
 
 uninstall_hysteria() {
-    printf "\${YELLOW}警告：将调用 Hysteria 官方安装器移除程序和 systemd 服务。\${NC}\n"
+    printf "${YELLOW}警告：将调用 Hysteria 官方安装器移除程序和 systemd 服务。\${NC}\n"
     printf "管理器配置、证书和私钥将默认保留在 /etc/hysteria。\n"
     read -r -p "确定继续卸载 Hysteria 2？[y/N]: " confirm
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-        printf "\${YELLOW}已取消卸载。\${NC}\n"
+        printf "${YELLOW}已取消卸载。\${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 0
     fi
@@ -95,14 +95,14 @@ uninstall_hysteria() {
     installer=$(mktemp) || return 1
     if ! curl -fsSL https://get.hy2.sh/ -o "$installer"; then
         rm -f "$installer"
-        printf "\${RED}无法下载 Hysteria 官方安装器。\${NC}\n"
+        printf "${RED}无法下载 Hysteria 官方安装器。\${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 1
     fi
     if bash "$installer" --remove; then
-        printf "\${GREEN}Hysteria 程序及官方服务已卸载；配置和证书保留。\${NC}\n"
+        printf "${GREEN}Hysteria 程序及官方服务已卸载；配置和证书保留。\${NC}\n"
     else
-        printf "\${RED}官方卸载程序执行失败。\${NC}\n"
+        printf "${RED}官方卸载程序执行失败。\${NC}\n"
     fi
     rm -f "$installer"
     read -r -p "按回车键返回菜单..."
@@ -185,7 +185,7 @@ configure_hysteria() {
         chmod 640 "$key_tmp"
     else
         rm -f "$cert_tmp" "$key_tmp"
-        printf "\${RED}未找到官方服务用户 hysteria，拒绝安装私钥。\\n"
+        printf "${RED}未找到官方服务用户 hysteria，拒绝安装私钥。\\n"
         return 1
     fi
     mv -f "$cert_tmp" "$cert_path" && mv -f "$key_tmp" "$key_path" || {
@@ -237,6 +237,8 @@ $auth_config
 EOF
 
     printf "${GREEN}配置已保存到 $CONFIG_FILE${NC}\n"
+    chown hysteria:hysteria "$CONFIG_FILE" || { printf "${RED}配置文件属主设置失败。${NC}\\n"; return 1; }
+    chmod 640 "$CONFIG_FILE"
     
     # 链接统一在服务重启并检查成功后生成；保存本次 SNI 供菜单复用。
     link_sni=${link_sni:-${sni:-bing.com}}
@@ -245,7 +247,7 @@ EOF
 
     # 仅检查官方安装器创建的服务单元，不自行创建或覆盖。
     if ! create_systemd_service; then
-        printf "\${RED}官方服务单元不存在，无法继续启动。\${NC}\n"
+        printf "${RED}官方服务单元不存在，无法继续启动。\${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 1
     fi

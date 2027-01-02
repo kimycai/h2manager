@@ -93,19 +93,19 @@ restart_hysteria_service() {
 # 安装 Hysteria 2 服务器
 install_hysteria() {
     local installer
-    printf "${GREEN}开始通过官方安装器安装/升级 Hysteria 2...\${NC}\n"
+    printf "${GREEN}开始通过官方安装器安装/升级 Hysteria 2...${NC}\n"
     installer=$(mktemp) || return 1
     if ! curl -fsSL https://get.hy2.sh/ -o "$installer"; then
         rm -f "$installer"
-        printf "${RED}无法下载 Hysteria 官方安装器。\${NC}\n"
+        printf "${RED}无法下载 Hysteria 官方安装器。${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 1
     fi
     if bash "$installer"; then
-        printf "${GREEN}官方安装器执行完成。\${NC}\n"
+        printf "${GREEN}官方安装器执行完成。${NC}\n"
         printf "接下来选择菜单 3 配置服务端；配置完成后再启动服务。\n"
     else
-        printf "${RED}Hysteria 官方安装器执行失败。\${NC}\n"
+        printf "${RED}Hysteria 官方安装器执行失败。${NC}\n"
         rm -f "$installer"
         read -r -p "按回车键返回菜单..."
         return 1
@@ -115,26 +115,29 @@ install_hysteria() {
 }
 
 uninstall_hysteria_impl() {
-    printf "${YELLOW}警告：将调用 Hysteria 官方安装器移除程序和 systemd 服务。\${NC}\n"
+    printf "${YELLOW}警告：将调用 Hysteria 官方安装器移除程序和 systemd 服务。${NC}\n"
     printf "管理器配置、证书和私钥将默认保留在 /etc/hysteria。\n"
     read -r -p "确定继续卸载 Hysteria 2？[y/N]: " confirm
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-        printf "${YELLOW}已取消卸载。\${NC}\n"
+        printf "${YELLOW}已取消卸载。${NC}\n"
         read -r -p "按回车键返回菜单..."
-        return 0
+        return 2
     fi
     local installer
     installer=$(mktemp) || return 1
     if ! curl -fsSL https://get.hy2.sh/ -o "$installer"; then
         rm -f "$installer"
-        printf "${RED}无法下载 Hysteria 官方安装器。\${NC}\n"
+        printf "${RED}无法下载 Hysteria 官方安装器。${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 1
     fi
     if bash "$installer" --remove; then
-        printf "${GREEN}Hysteria 程序及官方服务已卸载；配置和证书保留。\${NC}\n"
+        printf "${GREEN}Hysteria 程序及官方服务已卸载；配置和证书保留。${NC}\n"
     else
-        printf "${RED}官方卸载程序执行失败。\${NC}\n"
+        printf "${RED}官方卸载程序执行失败。${NC}\n"
+        rm -f "$installer"
+        read -r -p "按回车键返回菜单..."
+        return 1
     fi
     rm -f "$installer"
     read -r -p "按回车键返回菜单..."
@@ -157,6 +160,10 @@ uninstall_hysteria() {
 
     uninstall_hysteria_impl
     rc=$?
+    if (( rc == 2 )); then
+        rm -rf "$backup_dir"
+        return 0
+    fi
     if (( had_dir )); then
         if [[ ! -d /etc/hysteria ]] || ! diff -qr "$backup_dir" /etc/hysteria >/dev/null 2>&1; then
             printf "${YELLOW}检测到官方卸载器删除或修改了管理数据，正在恢复备份。${NC}\\n"
@@ -320,7 +327,7 @@ EOF
 
     # 仅检查官方安装器创建的服务单元，不自行创建或覆盖。
     if ! create_systemd_service; then
-        printf "${RED}官方服务单元不存在，无法继续启动。\${NC}\n"
+        printf "${RED}官方服务单元不存在，无法继续启动。${NC}\n"
         read -r -p "按回车键返回菜单..."
         return 1
     fi
